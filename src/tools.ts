@@ -129,7 +129,86 @@ const object = (properties: Record<string, Schema>, required: string[] = []): Sc
 });
 const s = (value: unknown): string | undefined => (typeof value === "string" && value !== "" ? value : undefined);
 
-export function createTools(run: TvctlRun, webModel: string, notes?: Notes): Tool[] {
+/** A tvctl plugin that can search, from `tvctl plugins`. */
+export type Service = {
+	name: string;
+	description: string;
+	/** Result kinds, and those `--kind` can filter by. */
+	kinds: string[];
+	kindFilter: string[];
+	/** Values for `--site` (the default site is not listed). */
+	sites: string[];
+	/** Country the service plays only from, if any. */
+	region?: string;
+};
+
+const strings = (value: Json | undefined): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : []);
+
+/** The services tvctl can search, from `tvctl plugins` output. */
+export function parseServices(output: string): Service[] {
+	const data = obj_(JSON.parse(output) as Json);
+	const plugins = Array.isArray(data?.plugins) ? data.plugins : [];
+	return plugins.flatMap((p) => {
+		const plugin = obj_(p);
+		const search = obj_(plugin?.search);
+		if (plugin === undefined || search === undefined || typeof plugin.name !== "string") return [];
+		const region = obj_(plugin.region)?.country;
+		return [
+			{
+				name: plugin.name,
+				description: typeof plugin.description === "string" ? plugin.description : "",
+				kinds: strings(search.kinds),
+				kindFilter: strings(search.kind_filter),
+				sites: strings(search.sites),
+				...(typeof region === "string" ? { region } : {}),
+			},
+		];
+	});
+}
+
+/** Asks tvctl which services it can search (no server needed). */
+export async function loadServices(run: TvctlRun): Promise<Service[]> {
+	const result = await run(["plugins"]);
+	if (!result.ok) throw new Error(`tvctl plugins: ${result.stderr.trim().slice(0, 200)}`);
+	return parseServices(result.stdout);
+}
+
+const union = (lists: string[][]): string[] => [...new Set(lists.flat())].sort();
+
+/** search_media, built from the services tvctl reports; undefined when there are none. */
+function searchTool(run: TvctlRun, services: Service[]): Tool | undefined {
+	if (services.length === 0) return undefined;
+	const kinds = union(services.map((s) => s.kindFilter));
+	const sites = union(services.map((s) => s.sites));
+	const lines = services.map((sv) => {
+		const parts = [`${sv.name}: ${sv.description}`, `results: ${sv.kinds.join(", ")}`];
+		if (sv.kindFilter.length > 0) parts.push(`kind filters: ${sv.kindFilter.join(", ")}`);
+		if (sv.sites.length > 0) parts.push(`site: ${sv.sites.join(", ")} (default is the main site)`);
+		if (sv.region) parts.push(`plays only from ${sv.region.toUpperCase()} (tvctl routes it there)`);
+		return `- ${parts.join("; ")}`;
+	});
+	const properties: Record<string, Schema> = {
+		service: choice(services.map((sv) => sv.name)),
+		query: string(),
+	};
+	if (kinds.length > 0) properties.kind = choice(kinds, "Only for services that list kind filters.");
+	if (sites.length > 0) properties.site = choice(sites, "Only for services that list sites, e.g. jp for a Japanese store or account.");
+	return {
+		name: "search_media",
+		description: `Search a service for something to play; returns titles with URLs for play. Services:\n${lines.join("\n")}`,
+		parameters: object(properties, ["service", "query"]),
+		run: (a) => {
+			const service = services.find((sv) => sv.name === a.service);
+			if (service === undefined) throw new Error(`unknown service ${String(a.service)}`);
+			const argv = ["search", service.name, String(a.query), "--limit", "5"];
+			if (s(a.kind) && service.kindFilter.includes(String(a.kind))) argv.push("--kind", String(a.kind));
+			if (s(a.site) && service.sites.includes(String(a.site))) argv.push("--site", String(a.site));
+			return call(run, argv, condenseSearch);
+		},
+	};
+}
+
+export function createTools(run: TvctlRun, webModel: string, services: Service[], notes?: Notes): Tool[] {
 	const tvctl = (args: string[]) => call(run, args);
 	const memoryTools: Tool[] = notes
 		? [
@@ -150,28 +229,10 @@ export function createTools(run: TvctlRun, webModel: string, notes?: Notes): Too
 				},
 			]
 		: [];
+	const search = searchTool(run, services);
 	return [
 		...memoryTools,
-		{
-			name: "search_media",
-			description:
-				"Search a service for something to play; returns titles with URLs for play. Spotify kind: track, album, artist, playlist, episode or show (omit for a mix; artist plays their top songs). primevideo searches amazon.com; jp_store=true searches amazon.co.jp (Japanese account). A Netflix or Prime title URL plays like its Play button (a series continues its current episode).",
-			parameters: object(
-				{
-					service: choice(["youtube", "spotify", "netflix", "primevideo", "crunchyroll"]),
-					query: string(),
-					kind: choice(["track", "album", "artist", "playlist", "episode", "show"]),
-					jp_store: choice([true, false]),
-				},
-				["service", "query"],
-			),
-			run: (a) => {
-				const argv = ["search", String(a.service), String(a.query), "--limit", "5"];
-				if (s(a.kind) && a.service === "spotify") argv.push("--kind", String(a.kind));
-				if (a.jp_store === true && a.service === "primevideo") argv.push("--site", "jp");
-				return call(run, argv, condenseSearch);
-			},
-		},
+		...(search ? [search] : []),
 		{
 			name: "play",
 			description: "Open a URL in the player (fullscreen by default) and start it. Use only URLs from search results or the user, never invented ones.",

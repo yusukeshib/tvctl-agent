@@ -2,7 +2,23 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseConfig } from "../src/config.ts";
 import { formatRecent } from "../src/memory.ts";
-import { condense, condenseSearch, createTools, runTool } from "../src/tools.ts";
+import { condense, condenseSearch, createTools, parseServices, runTool } from "../src/tools.ts";
+
+const PLUGINS = JSON.stringify({
+	external_dir: "/x",
+	plugins: [
+		{ name: "cast", description: "no search", search: null, region: null },
+		{ name: "primevideo", description: "Prime Video", search: { kinds: ["title"], kind_filter: [], sites: ["jp"] }, region: null },
+		{
+			name: "spotify",
+			description: "Spotify",
+			search: { kinds: ["track", "album"], kind_filter: ["album", "track"], sites: [] },
+			region: null,
+		},
+		{ name: "tver", description: "TVer", search: { kinds: ["series", "episode"], kind_filter: [], sites: [] }, region: { country: "jp" } },
+	],
+});
+const services = parseServices(PLUGINS);
 
 test("condense summarizes tvctl status", () => {
 	const line = condense(
@@ -45,16 +61,39 @@ test("formatRecent keeps the latest entries within the budget", () => {
 	assert.equal(formatRecent(lines, 30), "2026-11-12 01:03 user: t3");
 });
 
+test("search_media is built from tvctl plugins", () => {
+	assert.deepEqual(
+		services.map((s) => s.name),
+		["primevideo", "spotify", "tver"],
+	);
+	const search = createTools(async () => ({ ok: true, stdout: "", stderr: "" }), "m", services).find((t) => t.name === "search_media");
+	const props = (search?.parameters as { properties: Record<string, { enum?: unknown[] }> }).properties;
+	assert.deepEqual(props.service?.enum, ["primevideo", "spotify", "tver"]);
+	assert.deepEqual(props.kind?.enum, ["album", "track"]);
+	assert.deepEqual(props.site?.enum, ["jp"]);
+	assert.match(search?.description ?? "", /tver: TVer; results: series, episode; plays only from JP/);
+	assert.equal(
+		createTools(async () => ({ ok: true, stdout: "", stderr: "" }), "m", []).some((t) => t.name === "search_media"),
+		false,
+	);
+});
+
 test("tools map to tvctl argv and report errors", async () => {
 	const calls: string[][] = [];
 	const tools = createTools(async (args) => {
 		calls.push(args);
 		return args[0] === "open" ? { ok: false, stdout: "", stderr: "error: not logged in" } : { ok: true, stdout: '{"results":[]}', stderr: "" };
-	}, "m");
+	}, "m", services);
 	assert.equal(await runTool(tools, "search_media", '{"service":"spotify","query":"宇多田ヒカル","kind":"album"}'), "no results");
 	assert.deepEqual(calls[0], ["search", "spotify", "宇多田ヒカル", "--limit", "5", "--kind", "album"]);
 	await runTool(tools, "seek", '{"position":"+5m"}');
 	assert.deepEqual(calls[1], ["forward", "5m"]);
+	// site and kind go only to services that take them.
+	await runTool(tools, "search_media", '{"service":"primevideo","query":"q","site":"jp","kind":"album"}');
+	assert.deepEqual(calls[2], ["search", "primevideo", "q", "--limit", "5", "--site", "jp"]);
+	await runTool(tools, "search_media", '{"service":"tver","query":"水曜日のダウンタウン","site":"jp"}');
+	assert.deepEqual(calls[3], ["search", "tver", "水曜日のダウンタウン", "--limit", "5"]);
+	assert.equal(await runTool(tools, "search_media", '{"service":"hulu","query":"q"}'), "error: unknown service hulu");
 	assert.equal(await runTool(tools, "play", '{"url":"https://x"}'), "error: not logged in");
 	assert.equal(await runTool(tools, "nope", "{}"), "error: unknown tool nope");
 });
