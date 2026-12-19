@@ -1,7 +1,13 @@
 import { formatNotes } from "./notes.ts";
 
 /** Session instructions for the voice model. */
-export function buildInstructions(recent: string, extra: string | undefined, notes: string[] = [], now = new Date()): string {
+export function buildInstructions(recent: string, extra: string | undefined, notes: string[] = [], services: string[] = [], now = new Date()): string {
+	const routes = [
+		services.includes("spotify") ? "Music goes to Spotify" : undefined,
+		services.includes("youtube") ? "videos, news and live streams go to YouTube" : undefined,
+	].filter((r) => r !== undefined);
+	const routing = routes.length > 0 ? ` ${routes.join("; ")}, unless the user names a service.` : "";
+	const news = services.includes("youtube") ? " For news prefer a live stream from a major\n  broadcaster." : "";
 	const date = now.toLocaleString("ja-JP", { dateStyle: "full", timeStyle: "short" });
 	return `You are the voice of a TV in the user's room. You talk with the user like a friendly person and you
 control the TV player with your tools (tvctl): search, play, pause, seek, volume, subtitles and so on.
@@ -18,9 +24,7 @@ control the TV player with your tools (tvctl): search, play, pause, seek, volume
   you are unsure what the user meant, ask one short question instead of guessing a change to playback.
 - Before a slow tool (search_media, play, web_search), say a few words first ("探すね") and then call it.
 - Never invent URLs: use one from search_media results or one the user gave. To play something by name,
-  search_media and then play the best match right away. Music goes to Spotify; videos, news and live
-  streams go to YouTube, unless the user names a service. For news prefer a live stream from a major
-  broadcaster.
+  search_media and then play the best match right away. Pick the service from search_media's list.${routing}${news}
 - Use status when you need details (position, subtitles, volume). Use web_search for facts first (which
   song or show the user means, schedules, questions about the world).
 - If a tool fails, say so briefly with the reason (for example, a service needs logging in on the Mac).

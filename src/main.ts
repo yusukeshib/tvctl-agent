@@ -13,7 +13,7 @@ import { Memory } from "./memory.ts";
 import { openaiKey } from "./openai.ts";
 import { Realtime } from "./realtime.ts";
 import { Notes } from "./notes.ts";
-import { createTools, execTvctl, playerState } from "./tools.ts";
+import { createTools, execTvctl, loadServices, playerState, type Service } from "./tools.ts";
 import { Trace } from "./trace.ts";
 
 function flag(name: string): string | undefined {
@@ -54,10 +54,18 @@ if (openaiKey() === undefined) diagnostics.note("main", "OPENAI_API_KEY not foun
 const memory = new Memory(config.paths.memory);
 const notes = new Notes(config.paths.notes);
 const tvctl = execTvctl(config.paths.tvctl);
-const tools = createTools(tvctl, config.webSearchModel, notes);
+// The services come from tvctl itself, so a new tvctl plugin needs no change here.
+let services: Service[] = [];
+try {
+	services = await loadServices(tvctl);
+} catch (error) {
+	diagnostics.note("main", `no search: ${(error as Error).message}`);
+}
+const tools = createTools(tvctl, config.webSearchModel, services, notes);
+const serviceNames = services.map((s) => s.name);
 const options = {
 	...config.realtime,
-	instructions: () => buildInstructions(memory.recent(config.memory.recentChars), config.instructions, notes.list()),
+	instructions: () => buildInstructions(memory.recent(config.memory.recentChars), config.instructions, notes.list(), serviceNames),
 	tools,
 	memory,
 	diagnostics,

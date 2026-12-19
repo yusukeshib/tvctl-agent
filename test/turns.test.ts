@@ -28,7 +28,7 @@ test("heardPart keeps what was heard of an interrupted answer", () => {
 
 test("notes are kept, numbered, deduplicated and removable", async () => {
 	const notes = new Notes(join(mkdtempSync(join(tmpdir(), "notes-")), "notes.txt"));
-	const tools = createTools(async () => ({ ok: true, stdout: "{}", stderr: "" }), "m", notes);
+	const tools = createTools(async () => ({ ok: true, stdout: "{}", stderr: "" }), "m", [], notes);
 	assert.equal(await runTool(tools, "remember", '{"note":"返事は最小限にする"}'), "1. 返事は最小限にする");
 	await runTool(tools, "remember", '{"note":"返事は最小限にする"}');
 	assert.equal(await runTool(tools, "remember", '{"note":"ドラマは字幕付き"}'), "1. 返事は最小限にする\n2. ドラマは字幕付き");
