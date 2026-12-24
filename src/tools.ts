@@ -77,15 +77,29 @@ export function condense(output: string, options: { position?: boolean } = {}): 
 	return parts.join("; ").slice(0, 480);
 }
 
-/** Search results as one line each: kind, title, details, url. */
+/**
+ * Search results as one line each: kind, title, details, url. tvctl gives every
+ * service the same optional fields: by, series, published (YYYY-MM-DD, YYYY-MM or
+ * YYYY), duration (seconds), views, live and available_until.
+ */
 export function condenseSearch(output: string): string {
 	const data = JSON.parse(output) as { results?: Record<string, Json>[] };
 	const results = data.results ?? [];
 	if (results.length === 0) return "no results";
+	const text = (v: Json | undefined) => (typeof v === "string" && v !== "" ? v : undefined);
 	return results
 		.map((r, i) => {
-			const details = [r.by, r.channel, r.duration, r.published, r.live === true ? "LIVE now" : undefined]
-				.filter((v) => typeof v === "string" && v !== "")
+			const until = text(r.available_until);
+			const details = [
+				text(r.by),
+				text(r.series),
+				text(r.published),
+				clock(r.duration),
+				typeof r.views === "number" ? `${r.views} views` : undefined,
+				r.live === true ? "LIVE now" : undefined,
+				until ? `until ${until.slice(0, 10)}` : undefined,
+			]
+				.filter((v) => v !== undefined)
 				.join(", ");
 			return `${i + 1}. [${brief(r.kind)}] ${brief(r.title)}${details ? ` (${details})` : ""} ${brief(r.url)}`;
 		})
@@ -138,6 +152,8 @@ export type Service = {
 	kindFilter: string[];
 	/** Values for `--site` (the default site is not listed). */
 	sites: string[];
+	/** Orders of the service's own search for `--sort`, besides its default relevance. */
+	sorts: string[];
 	/** Country the service plays only from, if any. */
 	region?: string;
 };
@@ -160,6 +176,7 @@ export function parseServices(output: string): Service[] {
 				kinds: strings(search.kinds),
 				kindFilter: strings(search.kind_filter),
 				sites: strings(search.sites),
+				sorts: strings(search.sorts).filter((x) => x !== "relevance"),
 				...(typeof region === "string" ? { region } : {}),
 			},
 		];
@@ -180,10 +197,12 @@ function searchTool(run: TvctlRun, services: Service[]): Tool | undefined {
 	if (services.length === 0) return undefined;
 	const kinds = union(services.map((s) => s.kindFilter));
 	const sites = union(services.map((s) => s.sites));
+	const sorts = union(services.map((s) => s.sorts));
 	const lines = services.map((sv) => {
 		const parts = [`${sv.name}: ${sv.description}`, `results: ${sv.kinds.join(", ")}`];
 		if (sv.kindFilter.length > 0) parts.push(`kind filters: ${sv.kindFilter.join(", ")}`);
 		if (sv.sites.length > 0) parts.push(`site: ${sv.sites.join(", ")} (default is the main site)`);
+		if (sv.sorts.length > 0) parts.push(`sort: ${sv.sorts.join(", ")} (default is relevance)`);
 		if (sv.region) parts.push(`plays only from ${sv.region.toUpperCase()} (tvctl routes it there)`);
 		return `- ${parts.join("; ")}`;
 	});
@@ -193,9 +212,10 @@ function searchTool(run: TvctlRun, services: Service[]): Tool | undefined {
 	};
 	if (kinds.length > 0) properties.kind = choice(kinds, "Only for services that list kind filters.");
 	if (sites.length > 0) properties.site = choice(sites, "Only for services that list sites, e.g. jp for a Japanese store or account.");
+	if (sorts.length > 0) properties.sort = choice(sorts, "The service's own order; only for services that list sorts.");
 	return {
 		name: "search_media",
-		description: `Search a service for something to play; returns titles with URLs for play. Services:\n${lines.join("\n")}`,
+		description: `Search a service for something to play; returns titles with URLs for play. Results are in the service's relevance order, not by date: compare published dates for the latest. Services:\n${lines.join("\n")}`,
 		parameters: object(properties, ["service", "query"]),
 		run: (a) => {
 			const service = services.find((sv) => sv.name === a.service);
@@ -203,6 +223,7 @@ function searchTool(run: TvctlRun, services: Service[]): Tool | undefined {
 			const argv = ["search", service.name, String(a.query), "--limit", "5"];
 			if (s(a.kind) && service.kindFilter.includes(String(a.kind))) argv.push("--kind", String(a.kind));
 			if (s(a.site) && service.sites.includes(String(a.site))) argv.push("--site", String(a.site));
+			if (s(a.sort) && service.sorts.includes(String(a.sort))) argv.push("--sort", String(a.sort));
 			return call(run, argv, condenseSearch);
 		},
 	};

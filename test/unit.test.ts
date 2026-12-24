@@ -16,6 +16,12 @@ const PLUGINS = JSON.stringify({
 			region: null,
 		},
 		{ name: "tver", description: "TVer", search: { kinds: ["series", "episode"], kind_filter: [], sites: [] }, region: { country: "jp" } },
+		{
+			name: "youtube",
+			description: "YouTube",
+			search: { kinds: ["video"], kind_filter: [], sites: [], sorts: ["relevance", "popular"] },
+			region: null,
+		},
 	],
 });
 const services = parseServices(PLUGINS);
@@ -35,12 +41,30 @@ test("condenseSearch lists results one per line", () => {
 	const out = condenseSearch(
 		JSON.stringify({
 			results: [
-				{ kind: "video", title: "News", url: "https://y/1", channel: "NTV", live: true, duration: null },
-				{ kind: "track", title: "First Love", url: "https://s/2", by: "Hikaru Utada" },
+				{ kind: "video", title: "News", url: "https://y/1", by: "NTV", live: true },
+				{ kind: "video", title: "Talk", url: "https://y/3", by: "TED", published: "2019-05", duration: 3723, views: 1234 },
+				{ kind: "track", title: "First Love", url: "https://s/2", by: "Hikaru Utada", duration: 257 },
+				{
+					kind: "episode",
+					title: "後編",
+					url: "https://t/4",
+					by: "TBS",
+					series: "水曜日のダウンタウン",
+					published: "2026-12-23",
+					available_until: "2027-01-20T23:59:59+09:00",
+				},
 			],
 		}),
 	);
-	assert.equal(out, "1. [video] News (NTV, LIVE now) https://y/1\n2. [track] First Love (Hikaru Utada) https://s/2");
+	assert.equal(
+		out,
+		[
+			"1. [video] News (NTV, LIVE now) https://y/1",
+			"2. [video] Talk (TED, 2019-05, 1:02:03, 1234 views) https://y/3",
+			"3. [track] First Love (Hikaru Utada, 4:17) https://s/2",
+			"4. [episode] 後編 (TBS, 水曜日のダウンタウン, 2026-12-23, until 2027-01-20) https://t/4",
+		].join("\n"),
+	);
 	assert.equal(condenseSearch('{"results":[]}'), "no results");
 });
 
@@ -64,11 +88,13 @@ test("formatRecent keeps the latest entries within the budget", () => {
 test("search_media is built from tvctl plugins", () => {
 	assert.deepEqual(
 		services.map((s) => s.name),
-		["primevideo", "spotify", "tver"],
+		["primevideo", "spotify", "tver", "youtube"],
 	);
 	const search = createTools(async () => ({ ok: true, stdout: "", stderr: "" }), "m", services).find((t) => t.name === "search_media");
 	const props = (search?.parameters as { properties: Record<string, { enum?: unknown[] }> }).properties;
-	assert.deepEqual(props.service?.enum, ["primevideo", "spotify", "tver"]);
+	assert.deepEqual(props.service?.enum, ["primevideo", "spotify", "tver", "youtube"]);
+	assert.deepEqual(props.sort?.enum, ["popular"]);
+	assert.match(search?.description ?? "", /youtube: YouTube; results: video; sort: popular \(default is relevance\)/);
 	assert.deepEqual(props.kind?.enum, ["album", "track"]);
 	assert.deepEqual(props.site?.enum, ["jp"]);
 	assert.match(search?.description ?? "", /tver: TVer; results: series, episode; plays only from JP/);
@@ -94,6 +120,11 @@ test("tools map to tvctl argv and report errors", async () => {
 	await runTool(tools, "search_media", '{"service":"tver","query":"水曜日のダウンタウン","site":"jp"}');
 	assert.deepEqual(calls[3], ["search", "tver", "水曜日のダウンタウン", "--limit", "5"]);
 	assert.equal(await runTool(tools, "search_media", '{"service":"hulu","query":"q"}'), "error: unknown service hulu");
+	// sort goes only to services that offer it.
+	await runTool(tools, "search_media", '{"service":"youtube","query":"q","sort":"popular"}');
+	assert.deepEqual(calls[4], ["search", "youtube", "q", "--limit", "5", "--sort", "popular"]);
+	await runTool(tools, "search_media", '{"service":"spotify","query":"q","sort":"popular"}');
+	assert.deepEqual(calls[5], ["search", "spotify", "q", "--limit", "5"]);
 	assert.equal(await runTool(tools, "play", '{"url":"https://x"}'), "error: not logged in");
 	assert.equal(await runTool(tools, "nope", "{}"), "error: unknown tool nope");
 });
