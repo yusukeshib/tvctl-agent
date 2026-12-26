@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseConfig } from "../src/config.ts";
-import { formatRecent } from "../src/memory.ts";
 import { condense, condenseSearch, createTools, parseServices, runTool } from "../src/tools.ts";
 
 const PLUGINS = JSON.stringify({
@@ -79,12 +78,6 @@ test("config defaults and overrides", () => {
 	assert.throws(() => parseConfig('[realtime]\neagerness = "huge"\n'));
 });
 
-test("formatRecent keeps the latest entries within the budget", () => {
-	const lines = [1, 2, 3].map((i) => JSON.stringify({ date: `2026-11-12T01:0${i}:00.000Z`, role: "user", text: `t${i}` }));
-	assert.equal(formatRecent([...lines, ""], 1000), "2026-11-12 01:01 user: t1\n2026-11-12 01:02 user: t2\n2026-11-12 01:03 user: t3");
-	assert.equal(formatRecent(lines, 30), "2026-11-12 01:03 user: t3");
-});
-
 test("search_media is built from tvctl plugins", () => {
 	assert.deepEqual(
 		services.map((s) => s.name),
@@ -111,20 +104,20 @@ test("tools map to tvctl argv and report errors", async () => {
 		return args[0] === "open" ? { ok: false, stdout: "", stderr: "error: not logged in" } : { ok: true, stdout: '{"results":[]}', stderr: "" };
 	}, "m", services);
 	assert.equal(await runTool(tools, "search_media", '{"service":"spotify","query":"宇多田ヒカル","kind":"album"}'), "no results");
-	assert.deepEqual(calls[0], ["search", "spotify", "宇多田ヒカル", "--limit", "5", "--kind", "album"]);
+	assert.deepEqual(calls[0], ["search", "spotify", "宇多田ヒカル", "--limit", "10", "--kind", "album"]);
 	await runTool(tools, "seek", '{"position":"+5m"}');
 	assert.deepEqual(calls[1], ["forward", "5m"]);
 	// site and kind go only to services that take them.
 	await runTool(tools, "search_media", '{"service":"primevideo","query":"q","site":"jp","kind":"album"}');
-	assert.deepEqual(calls[2], ["search", "primevideo", "q", "--limit", "5", "--site", "jp"]);
+	assert.deepEqual(calls[2], ["search", "primevideo", "q", "--limit", "10", "--site", "jp"]);
 	await runTool(tools, "search_media", '{"service":"tver","query":"水曜日のダウンタウン","site":"jp"}');
-	assert.deepEqual(calls[3], ["search", "tver", "水曜日のダウンタウン", "--limit", "5"]);
+	assert.deepEqual(calls[3], ["search", "tver", "水曜日のダウンタウン", "--limit", "10"]);
 	assert.equal(await runTool(tools, "search_media", '{"service":"hulu","query":"q"}'), "error: unknown service hulu");
 	// sort goes only to services that offer it.
 	await runTool(tools, "search_media", '{"service":"youtube","query":"q","sort":"popular"}');
-	assert.deepEqual(calls[4], ["search", "youtube", "q", "--limit", "5", "--sort", "popular"]);
+	assert.deepEqual(calls[4], ["search", "youtube", "q", "--limit", "10", "--sort", "popular"]);
 	await runTool(tools, "search_media", '{"service":"spotify","query":"q","sort":"popular"}');
-	assert.deepEqual(calls[5], ["search", "spotify", "q", "--limit", "5"]);
+	assert.deepEqual(calls[5], ["search", "spotify", "q", "--limit", "10"]);
 	assert.equal(await runTool(tools, "play", '{"url":"https://x"}'), "error: not logged in");
 	assert.equal(await runTool(tools, "nope", "{}"), "error: unknown tool nope");
 });

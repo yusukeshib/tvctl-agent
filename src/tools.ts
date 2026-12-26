@@ -2,7 +2,10 @@
 // shell; results are condensed to a few short lines for the voice model.
 import { execFile } from "node:child_process";
 import { log } from "./log.ts";
+import { clip, type Memory } from "./memory.ts";
 import { formatNotes, type Notes } from "./notes.ts";
+import { type Plays, reopen } from "./plays.ts";
+import type { Tree } from "./tree.ts";
 import { webSearch } from "./web.ts";
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
@@ -79,8 +82,8 @@ export function condense(output: string, options: { position?: boolean } = {}): 
 
 /**
  * Search results as one line each: kind, title, details, url. tvctl gives every
- * service the same optional fields: by, series, published (YYYY-MM-DD, YYYY-MM or
- * YYYY), duration (seconds), views, live and available_until.
+ * service the same optional fields (see its README); a field a service does not
+ * have is left out.
  */
 export function condenseSearch(output: string): string {
 	const data = JSON.parse(output) as { results?: Record<string, Json>[] };
@@ -91,17 +94,26 @@ export function condenseSearch(output: string): string {
 		.map((r, i) => {
 			const until = text(r.available_until);
 			const details = [
+				text(r.other_title),
+				text(r.type),
+				text(r.genre),
 				text(r.by),
 				text(r.series),
+				text(r.season),
+				text(r.episode) ? `episode ${text(r.episode)}` : undefined,
+				typeof r.episodes === "number" ? `${r.episodes} episodes` : undefined,
 				text(r.published),
 				clock(r.duration),
 				typeof r.views === "number" ? `${r.views} views` : undefined,
 				r.live === true ? "LIVE now" : undefined,
+				r.latest === true ? "newest of the channel" : undefined,
+				text(r.availability),
 				until ? `until ${until.slice(0, 10)}` : undefined,
 			]
 				.filter((v) => v !== undefined)
 				.join(", ");
-			return `${i + 1}. [${brief(r.kind)}] ${brief(r.title)}${details ? ` (${details})` : ""} ${brief(r.url)}`;
+			const about = text(r.description);
+			return `${i + 1}. [${brief(r.kind)}] ${brief(r.title)}${details ? ` (${details})` : ""} ${brief(r.url)}${about ? ` - ${clip(about, 80)}` : ""}`;
 		})
 		.join("\n");
 }
@@ -130,6 +142,8 @@ export type Tool = {
 	run: (args: Args) => Promise<string>;
 	/** A successful call changes the session instructions (the notes): the running session is updated. */
 	changesInstructions?: boolean;
+	/** Looks things up in the log: neither the call nor its result is logged. */
+	readsLog?: boolean;
 };
 
 const string = (description?: string): Schema => (description ? { type: "string", description } : { type: "string" });
@@ -215,12 +229,12 @@ function searchTool(run: TvctlRun, services: Service[]): Tool | undefined {
 	if (sorts.length > 0) properties.sort = choice(sorts, "The service's own order; only for services that list sorts.");
 	return {
 		name: "search_media",
-		description: `Search a service for something to play; returns titles with URLs for play. Results are in the service's relevance order, not by date: compare published dates for the latest. Services:\n${lines.join("\n")}`,
+		description: `Search a service for something to play; returns titles with URLs for play. Query with the title, artist or topic alone, without words like 最新, 今週 or 放送分. Results are in the service's order, not by date: for the latest, compare the published dates (a TVer show's episodes and a YouTube channel's newest videos come newest first; sort popular does not find new ones). If nothing fits, try another spelling or another service. Services:\n${lines.join("\n")}`,
 		parameters: object(properties, ["service", "query"]),
 		run: (a) => {
 			const service = services.find((sv) => sv.name === a.service);
 			if (service === undefined) throw new Error(`unknown service ${String(a.service)}`);
-			const argv = ["search", service.name, String(a.query), "--limit", "5"];
+			const argv = ["search", service.name, String(a.query), "--limit", "10"];
 			if (s(a.kind) && service.kindFilter.includes(String(a.kind))) argv.push("--kind", String(a.kind));
 			if (s(a.site) && service.sites.includes(String(a.site))) argv.push("--site", String(a.site));
 			if (s(a.sort) && service.sorts.includes(String(a.sort))) argv.push("--sort", String(a.sort));
@@ -229,16 +243,61 @@ function searchTool(run: TvctlRun, services: Service[]): Tool | undefined {
 	};
 }
 
-export function createTools(run: TvctlRun, webModel: string, services: Service[], notes?: Notes): Tool[] {
+/** What the agent can look up in its own past. */
+export type Past = { memory: Memory; tree: Tree; plays: Plays };
+
+function pastTools(run: TvctlRun, { memory, tree, plays }: Past): Tool[] {
+	return [
+		{
+			name: "go_back",
+			description:
+				"Put back what was on before (さっきのに戻して, a wrong video was opened): reopens the last thing really watched, where it was left, in one step. For something older use play_history and play.",
+			parameters: object({}),
+			run: async () => {
+				const play = plays.previous();
+				if (play === undefined) throw new Error("nothing was played before this");
+				return call(run, reopen(play));
+			},
+		},
+		{
+			name: "play_history",
+			description: "What was played, newest first: when, title, where it was left, URL (for play, with start). Optionally only items matching a query.",
+			parameters: object({ query: string("Words of the title, show, channel or service") }),
+			run: async (a) => plays.list(20, s(a.query)) || "no matches",
+			readsLog: true,
+		},
+		{
+			name: "search_history",
+			description:
+				"Search the whole log of past conversations with the user (what was said, searched, found and played), newest first. Lines are `id|date role: text`. Give words, dates, or both.",
+			parameters: object({ query: string("Words that must appear; few and short"), from: string("First day, YYYY-MM-DD"), to: string("Last day, YYYY-MM-DD") }),
+			run: async (a) => memory.search(s(a.query) ?? "", { from: s(a.from), to: s(a.to) }),
+			readsLog: true,
+		},
+		{
+			name: "zoom",
+			description:
+				"Zoom into your own context: open a line `id+n|...` of the past conversation (instructions or an earlier zoom) into finer lines. n = 1 gives message id whole; to see what surrounds message id, zoom id rounded down to a multiple of 16 with n = 16.",
+			parameters: object({ id: { type: "integer" }, n: { type: "integer", description: "Messages the line covers, a power of 2; default 1" } }, ["id"]),
+			run: async (a) => tree.zoom(Number(a.id), a.n === undefined ? 1 : Number(a.n)),
+			readsLog: true,
+		},
+	];
+}
+
+export function createTools(run: TvctlRun, webModel: string, services: Service[], notes?: Notes, past?: Past): Tool[] {
 	const tvctl = (args: string[]) => call(run, args);
 	const memoryTools: Tool[] = notes
 		? [
 				{
 					name: "remember",
 					description:
-						"Save a lasting preference or fact the user wants kept (how to reply, favorite services, names). Saved notes are in every future session's instructions. Returns all notes, numbered.",
-					parameters: object({ note: string("One short sentence, e.g. 返事は最小限にする") }, ["note"]),
-					run: async (a) => formatNotes(notes.add(String(a.note))),
+						"Save a lasting preference or fact the user wants kept (how to reply, favorite services, names). Saved notes are in every future session's instructions. If it contradicts or updates a saved note, give that note's number as replaces. Returns all notes, numbered.",
+					parameters: object({ note: string("One short sentence, e.g. 返事は最小限にする"), replaces: { type: "integer" } }, ["note"]),
+					run: async (a) => {
+						if (a.replaces !== undefined && a.replaces !== null) notes.remove(Number(a.replaces));
+						return formatNotes(notes.add(String(a.note)));
+					},
 					changesInstructions: true,
 				},
 				{
@@ -253,6 +312,7 @@ export function createTools(run: TvctlRun, webModel: string, services: Service[]
 	const search = searchTool(run, services);
 	return [
 		...memoryTools,
+		...(past ? pastTools(run, past) : []),
 		...(search ? [search] : []),
 		{
 			name: "play",

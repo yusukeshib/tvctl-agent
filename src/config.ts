@@ -41,6 +41,10 @@ export type Config = {
 	memory: {
 		/** How much of the recent conversation (characters) each new session starts with. */
 		recentChars: number;
+		/** Budget (characters) for the summaries of everything before that. */
+		historyChars: number;
+		/** Model that writes the summaries. */
+		summaryModel: string;
 	};
 	paths: {
 		/** The conversation log (JSON lines), the agent's memory across sessions. */
@@ -115,6 +119,8 @@ export function parseConfig(text: string): Config {
 		},
 		memory: {
 			recentChars: get(memory, "recent_chars", "number", 6000),
+			historyChars: get(memory, "history_chars", "number", 4000),
+			summaryModel: get(memory, "summary_model", "string", "gpt-5.4-mini"),
 		},
 		paths: {
 			memory: expand(get(paths, "memory", "string", "~/Library/Application Support/tvctl-agent/conversation.jsonl")),

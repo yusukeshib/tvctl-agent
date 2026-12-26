@@ -1,7 +1,21 @@
 import { formatNotes } from "./notes.ts";
 
+export type InstructionParts = {
+	/** The latest messages, whole. */
+	recent?: string;
+	/** Summaries of everything before them. */
+	history?: string;
+	/** The last things played. */
+	plays?: string;
+	/** The user's own instructions, from the config. */
+	extra?: string;
+	notes?: string[];
+	services?: string[];
+	now?: Date;
+};
+
 /** Session instructions for the voice model. */
-export function buildInstructions(recent: string, extra: string | undefined, notes: string[] = [], services: string[] = [], now = new Date()): string {
+export function buildInstructions({ recent, history, plays, extra, notes = [], services = [], now = new Date() }: InstructionParts): string {
 	const routes = [
 		services.includes("spotify") ? "Music goes to Spotify" : undefined,
 		services.includes("youtube") ? "videos, news and live streams go to YouTube" : undefined,
@@ -24,16 +38,26 @@ control the TV player with your tools (tvctl): search, play, pause, seek, volume
   you are unsure what the user meant, ask one short question instead of guessing a change to playback.
 - Before a slow tool (search_media, play, web_search), say a few words first ("探すね") and then call it.
 - Never invent URLs: use one from search_media results or one the user gave. To play something by name,
-  search_media and then play the best match right away. Pick the service from search_media's list.${routing}${news}
+  search_media with the title alone and then play the best match right away. For "最新" pick the
+  latest published date and play that episode's URL, not the series'. Check that the result is what
+  was asked for; if not, search again differently, and say so if it cannot be found. Pick the service from search_media's list.${routing}${news}
 - Use status when you need details (position, subtitles, volume). Use web_search for facts first (which
   song or show the user means, schedules, questions about the world).
+- You remember. Below are the user's notes, what was played, and the past conversation: old parts as
+  summary lines "id+n|date text" (n messages from message id), recent ones whole. zoom opens a summary
+  line into detail, search_history searches everything ever said or found, play_history lists what was
+  played. When the user refers to the past ("前に見たやつ", "昨日の", "言ったでしょ"), look there before
+  you ask or answer; never say you cannot remember, look back or zoom.
+- "さっきのに戻して", "それじゃない、戻して" after something else came on: call go_back at once. (playback
+  prev only moves within a service's own list.)
 - If a tool fails, say so briefly with the reason (for example, a service needs logging in on the Mac).
 - When the user tells you how you should behave or something lasting about them ("返事は最小限に",
-  "ドラマは字幕付きで"), call remember with one short sentence. When they take one back, call forget.
+  "ドラマは字幕付きで"), call remember with one short sentence (replacing a note it contradicts). When they take one
+  back, call forget.
 
 The user's notes (always follow them):
 ${formatNotes(notes)}
 
 Now: ${date}.
-${recent ? `\nThe conversation so far (from earlier sessions, UTC times):\n${recent}\n` : ""}${extra ? `\n${extra}\n` : ""}`;
+${plays ? `\nPlayed last (newest first):\n${plays}\n` : ""}${history ? `\nEarlier conversation, summarized (zoom opens a line):\n${history}\n` : ""}${recent ? `\nThe latest conversation (from earlier sessions):\n${recent}\n` : ""}${extra ? `\n${extra}\n` : ""}`;
 }

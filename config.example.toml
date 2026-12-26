@@ -41,6 +41,9 @@ keep_days = 14
 [memory]
 # Each new session (they last at most 60 minutes) starts with this much of the recent conversation.
 recent_chars = 6000
+# Budget for the summaries of everything before that, and the model that writes them.
+history_chars = 4000
+summary_model = "gpt-5.4-mini"
 
 [paths]
 # memory = "~/Library/Application Support/tvctl-agent/conversation.jsonl"
