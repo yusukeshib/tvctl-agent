@@ -40,10 +40,20 @@ While the agent speaks, `tvctl duck` lowers the player (`speech.duck_level`).
 
 ## Memory
 
-Every turn (what you said, the spoken replies, tool calls) is appended to
+Every turn (what you said, the spoken replies, tool calls and their results) is appended to
 `~/Library/Application Support/tvctl-agent/conversation.jsonl`. A Realtime
-session lasts at most 60 minutes; the agent renews it at a quiet moment, and
-each new session starts with the latest part of the log (`memory.recent_chars`).
+session lasts at most 60 minutes; the agent renews it at a quiet moment. Each new session starts with:
+
+- the latest part of the log, whole (`memory.recent_chars`);
+- everything before it as summary lines, coarser the older they are (`memory.history_chars`). They come
+  from a binary tree over the messages, after [OptChat](https://gist.github.com/VictorTaelin/91837951a5ce5b38f341ec1ba1df6449),
+  built in the background by `memory.summary_model` into `summaries.jsonl` (`tree.ts`). The first start on an
+  existing log summarizes all of it;
+- the last things played, from `plays.jsonl` (`plays.ts`): title, URL and where each was left.
+
+The agent looks further back with tools: `zoom` opens a summary line into finer ones, down to the message;
+`search_history` searches the whole log by words and dates; `play_history` lists what was played; and
+`go_back` reopens the last thing really watched, where it was left.
 
 ## Turns
 

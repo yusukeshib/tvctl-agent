@@ -37,6 +37,8 @@ export type RealtimeOptions = {
 	diagnostics?: Diagnostics;
 	/** What the player shows now (one line), told to the model before it answers a turn when it changed. */
 	playerState?: () => Promise<string>;
+	/** A response is complete: a moment for background work on the memory. */
+	onAnswered?: () => void;
 };
 
 /** An assistant answer on its way to memory: written once its text and how much of it was heard are known. */
@@ -342,6 +344,7 @@ export class Realtime {
 		const session = this.session;
 		const calls = (response.output ?? []).filter((item) => item.type === "function_call");
 		if (calls.length === 0) {
+			this.options.onAnswered?.();
 			if (response.status !== "cancelled") this.onIdle?.();
 			this.idle();
 			return;
@@ -349,12 +352,15 @@ export class Realtime {
 		this.phase = "tools";
 		let refresh = false;
 		for (const call of calls) {
-			this.options.memory.add("tool", `${call.name} ${call.arguments ?? ""}`);
+			const tool = this.options.tools.find((t) => t.name === call.name);
+			// Look-ups in the log stay out of it: later searches would find them instead of what they looked for.
+			if (!tool?.readsLog) this.options.memory.add("tool", `${call.name} ${call.arguments ?? ""}`);
 			const started = performance.now();
 			const output = await runTool(this.options.tools, String(call.name), String(call.arguments ?? ""));
 			if (session !== this.session) return;
 			this.diag.tool(String(call.name), String(call.arguments ?? ""), output, performance.now() - started);
-			if (!output.startsWith("error:") && this.options.tools.find((t) => t.name === call.name)?.changesInstructions) refresh = true;
+			if (!output.startsWith("error:") && tool?.changesInstructions) refresh = true;
+			if (!tool?.readsLog) this.options.memory.add("result", output);
 			this.send({ type: "conversation.item.create", item: { type: "function_call_output", call_id: call.call_id, output } });
 		}
 		// Saved or deleted notes take effect in this session, not only after the next renewal.

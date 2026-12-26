@@ -33,8 +33,10 @@ test("notes are kept, numbered, deduplicated and removable", async () => {
 	await runTool(tools, "remember", '{"note":"返事は最小限にする"}');
 	assert.equal(await runTool(tools, "remember", '{"note":"ドラマは字幕付き"}'), "1. 返事は最小限にする\n2. ドラマは字幕付き");
 	assert.equal(await runTool(tools, "forget", '{"number":1}'), "1. ドラマは字幕付き");
+	assert.equal(await runTool(tools, "remember", '{"note":"ドラマは字幕なし","replaces":1}'), "1. ドラマは字幕なし");
+	await runTool(tools, "remember", '{"note":"ドラマは字幕付き","replaces":1}');
 	assert.equal(await runTool(tools, "forget", '{"number":5}'), "error: no note 5");
-	assert.match(buildInstructions("", undefined, notes.list()), /The user's notes \(always follow them\):\n1\. ドラマは字幕付き/);
+	assert.match(buildInstructions({ notes: notes.list() }), /The user's notes \(always follow them\):\n1\. ドラマは字幕付き/);
 });
 
 test("playerState leaves out the position", async () => {
@@ -148,11 +150,25 @@ test("tool results continue through a fresh player state, refresh changed instru
 	await tick(6);
 	assert.deepEqual(s.types(), ["conversation.item.create", "session.update", "conversation.item.create", "response.create"]);
 	assert.equal((s.sent[1].session as { instructions: string }).instructions, "notes: 1. 返事は最小限");
+	// What the tool answered is in the log, not only that it was called.
+	assert.deepEqual(s.memoryLines(), ["返事は最小限にして", "remember {}", "あと字幕も", "1. 返事は最小限"]);
 	assert.equal((s.sent[2].item as { content: { text: string }[] }).content[0].text, "Player now: playing");
 	s.handle({ type: "response.done", response: { id: "r2", status: "completed", output: [] } });
 	await tick();
 	assert.equal(s.types().filter((t) => t === "response.create").length, 1);
 	s.rt.close();
+});
+
+test("look-ups in the log are not logged", async () => {
+	const tool: Tool = { name: "search_history", description: "", parameters: {}, readsLog: true, run: async () => "old" };
+	const s = session(() => "x", [tool]);
+	s.handle(turn("u1", "前に何見た?"));
+	await tick();
+	s.handle({ type: "response.done", response: { id: "r1", status: "completed", output: [{ type: "function_call", name: "search_history", call_id: "c1", arguments: "{}" }] } });
+	await tick(6);
+	const lines = s.memoryLines();
+	s.rt.close();
+	assert.deepEqual(lines, ["前に何見た?"]);
 });
 
 test("a new session starts idle even if the old one dropped mid-response", async () => {
