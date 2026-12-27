@@ -327,16 +327,22 @@ function pastTools(run: TvctlRun, { memory, tree, plays }: Past): Tool[] {
 				"Put back what was on before (さっきのに戻して, a wrong video was opened): reopens the last thing really watched, where it was left, in one step. For something older use play_history and play.",
 			parameters: object({}),
 			run: async () => {
-				const play = plays.previous();
+				await plays.refresh();
+				const status = await run(["status"]);
+				const current = status.ok ? obj_(obj_(JSON.parse(status.stdout) as Json)?.player)?.url : undefined;
+				const play = plays.previous(s(current));
 				if (play === undefined) throw new Error("nothing was played before this");
 				return call(run, reopen(play));
 			},
 		},
 		{
 			name: "play_history",
-			description: "What was played, newest first: when, title, where it was left, URL (for play, with start). Optionally only items matching a query.",
+			description: "What was watched for a minute or more, by voice or mouse, newest first: when, title, where it was left, URL (for play, with start). Optionally only items matching a query.",
 			parameters: object({ query: string("Words of the title, show, channel or service") }),
-			run: async (a) => plays.list(20, s(a.query)) || "no matches",
+			run: async (a) => {
+				await plays.refresh();
+				return plays.list(20, s(a.query)) || "no matches";
+			},
 			readsLog: true,
 		},
 		{

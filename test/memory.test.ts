@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { buildInstructions } from "../src/instructions.ts";
 import { type Entry, Memory } from "../src/memory.ts";
-import { parseSeen, Plays, reopen, watching } from "../src/plays.ts";
+import { Plays } from "../src/plays.ts";
 import { condenseSearch, createTools, runTool } from "../src/tools.ts";
 import { LIMIT, Tree } from "../src/tree.ts";
 
@@ -128,46 +128,40 @@ test("a failed summary does not break anything and is not retried at once", asyn
 	assert.match(tree.view(4, 300), /not summarized yet/);
 });
 
-const status = (url: string, title: string, position: number, service = "youtube", duration = 2607) =>
-	JSON.stringify({ service, player: { url, title, current_time: position, duration, state: "playing" } });
-
-test("さっきのに戻して: the 12/25 case goes back to the show, past the videos that were on for seconds", async () => {
-	const plays = new Plays(join(dir(), "plays.jsonl"));
-	const seen = (minute: number, second: number, output: string) => plays.observe(parseSeen(output, new Date(Date.UTC(2026, 11, 25, 18, minute, second))) as never);
-	const tver = "https://tver.jp/episodes/ep1";
-	seen(22, 16, status(tver, "有吉自家製の梅干し", 4, "tver"));
-	seen(31, 28, status(tver, "有吉自家製の梅干し", 555, "tver"));
-	seen(31, 32, status("https://y/zelda1", "ゼルダ #1", 0));
-	seen(31, 39, status("https://y/other", "別の動画", 0));
-	seen(31, 53, status("https://y/zelda1", "ゼルダ #1", 0));
+/** tvctl with these items in `recent` and `url` on the player. */
+function tv(recent: object[], url?: string) {
 	const calls: string[][] = [];
-	const run = watching(async (args) => {
+	const run = async (args: string[]) => {
 		calls.push(args);
-		return { ok: true, stdout: status(tver, "有吉自家製の梅干し", 555, "tver"), stderr: "" };
-	}, plays);
+		const player = url === undefined ? null : { url, title: "t", state: "playing" };
+		const answer = args[0] === "recent" ? { recent } : { home: player === null, service: player && "tver", player };
+		return { ok: true, stdout: JSON.stringify(answer), stderr: "" };
+	};
 	const { memory, base } = logOf([]);
-	const tools = createTools(run, "m", [], undefined, { memory, plays, tree: new Tree(join(base, "s"), memory) });
-	assert.match(await runTool(tools, "go_back", "{}"), /有吉自家製の梅干し/);
-	assert.deepEqual(calls, [["open", tver, "--start", "555"]]);
-	assert.match(await runTool(tools, "play_history", '{"query":"有吉"}'), /tver: "有吉自家製の梅干し", left at 9:15\/43:27 https:\/\/tver.jp\/episodes\/ep1/);
+	const tools = createTools(run, "m", [], undefined, { memory, plays: new Plays(run), tree: new Tree(join(base, "s"), memory) });
+	return { calls, tools };
+}
+const ume = { url: "https://tver.jp/episodes/ep1", service: "tver", title: "有吉自家製の梅干し", by: "有吉の壁", position: 555, duration: 2607, start: 555, finished: false, started: Date.parse(at(22)) / 1000, until: Date.parse(at(31)) / 1000 };
+const news = { ...ume, url: "https://y/news", service: "youtube", title: "ニュース", by: undefined, start: undefined, finished: true };
+
+test("さっきのに戻して reopens what was watched before what is on, where it was left", async () => {
+	const wrong = tv([ume, news], "https://y/zelda");
+	await runTool(wrong.tools, "go_back", "{}");
+	assert.deepEqual(wrong.calls.at(-1), ["open", ume.url, "--start", "555"]);
+	const same = tv([ume, news], ume.url);
+	await runTool(same.tools, "go_back", "{}");
+	assert.deepEqual(same.calls.at(-1), ["open", news.url]);
+	const stopped = tv([ume, news]);
+	await runTool(stopped.tools, "go_back", "{}");
+	assert.equal(stopped.calls.at(-1)?.[1], ume.url);
+	assert.match(await runTool(tv([]).tools, "go_back", "{}"), /nothing was played before/);
 });
 
-test("plays survive a restart with the place each was left", () => {
-	const path = join(dir(), "plays.jsonl");
-	const plays = new Plays(path);
-	assert.equal(plays.previous(), undefined);
-	const seen = (minute: number, output: string) => plays.observe(parseSeen(output, new Date(Date.UTC(2026, 11, 25, 18, minute))) as never);
-	seen(0, status("a", "A", 0));
-	seen(1, status("a", "A", 10)); // a small step: written when the item is left
-	seen(5, status("b", "B", 0));
-	const back = new Plays(path).previous();
-	assert.equal(back?.url, "a");
-	assert.equal(back?.position, 10);
-	const play = { date: at(0), until: at(9), title: "t", duration: 100 };
-	assert.deepEqual(reopen({ ...play, url: "u", service: "spotify", position: 50 }), ["open", "u"]);
-	assert.deepEqual(reopen({ ...play, url: "u", service: "youtube", position: 95 }), ["open", "u"]);
-	assert.equal(parseSeen('{"service":"tver","player":{"loaded":false,"url":"x","title":"TVer"}}'), undefined);
-	assert.equal(parseSeen("not json"), undefined);
+test("play_history lists what was watched with the place it was left", async () => {
+	const { tools } = tv([news, ume]);
+	assert.equal(await runTool(tools, "play_history", '{"query":"有吉"}'), '2026-12-25 13:22-13:31 tver: "有吉自家製の梅干し" (有吉の壁), left at 9:15/43:27 https://tver.jp/episodes/ep1');
+	assert.match(await runTool(tools, "play_history", "{}"), /^.*"ニュース", watched to the end https:\/\/y\/news\n.*梅干し/);
+	assert.equal(await runTool(tools, "play_history", '{"query":"ない"}'), "no matches");
 });
 
 test("instructions carry the past and tell the agent to use it", () => {
