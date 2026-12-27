@@ -68,6 +68,13 @@ When you ask it to remember something lasting ("返事は最小限に"), the age
 not scroll out like the conversation does. An answer you talk over is remembered only as far as you
 heard it.
 
+"喋るな" turns on quiet mode (`quiet.ts`, a file `quiet` next to the log, so it lasts over restarts): answers
+are requested as text and never spoken, and only the `speak` tool is heard, for answers to questions and
+for failures. "喋っていいよ" turns it off.
+
+Search results carry numbers instead of URLs, and `play` takes the number (`results.ts`, kept in
+`results.json`): the model cannot miscopy a URL.
+
 ## Logs
 
 `agent.log` has one readable line per event: each turn of speech (`[turn]`), what the model heard
