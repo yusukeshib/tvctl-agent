@@ -49,7 +49,7 @@ session lasts at most 60 minutes; the agent renews it at a quiet moment. Each ne
   from a binary tree over the messages, after [OptChat](https://gist.github.com/VictorTaelin/91837951a5ce5b38f341ec1ba1df6449),
   built in the background by `memory.summary_model` into `summaries.jsonl` (`tree.ts`). The first start on an
   existing log summarizes all of it;
-- the last things played, from `plays.jsonl` (`plays.ts`): title, URL and where each was left.
+- the last things watched, from `tvctl recent` (`plays.ts`): title, URL and where each was left.
 
 The agent looks further back with tools: `zoom` opens a summary line into finer ones, down to the message;
 `search_history` searches the whole log by words and dates; `play_history` lists what was played; and

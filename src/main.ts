@@ -12,11 +12,11 @@ import { buildInstructions } from "./instructions.ts";
 import { log } from "./log.ts";
 import { Memory } from "./memory.ts";
 import { openaiKey } from "./openai.ts";
-import { Plays, watching } from "./plays.ts";
+import { Plays } from "./plays.ts";
 import { Quiet } from "./quiet.ts";
 import { Realtime } from "./realtime.ts";
 import { Notes } from "./notes.ts";
-import { createTools, execTvctl, loadServices, playerState, type Service } from "./tools.ts";
+import { createTools, execTvctl, loadServices, playerState, type Service, type TvctlRun } from "./tools.ts";
 import { Trace } from "./trace.ts";
 import { openaiSummarize, Tree } from "./tree.ts";
 
@@ -57,13 +57,22 @@ if (openaiKey() === undefined) diagnostics.note("main", "OPENAI_API_KEY not foun
 
 const memory = new Memory(config.paths.memory);
 const notes = new Notes(config.paths.notes);
-// Next to the log: what was played, and the log's summaries (made only by the long-running agent).
+// Next to the log: the log's summaries (made only by the long-running agent).
 const beside = (name: string) => join(dirname(config.paths.memory), name);
-const plays = new Plays(beside("plays.jsonl"));
 const quiet = new Quiet(beside("quiet"));
 const once = flag("--text");
 const tree = new Tree(beside("summaries.jsonl"), memory, once === undefined ? openaiSummarize(config.memory.summaryModel) : undefined);
-const tvctl = watching(execTvctl(config.paths.tvctl), plays);
+const plainTvctl = execTvctl(config.paths.tvctl);
+// What the user said last. The TV's home shows it, with the search it led to: also with a second one
+// for the same words.
+let words = "";
+const tellWords = () => plainTvctl(["heard", "--", words]);
+const tvctl: TvctlRun = async (args) => {
+	if (args[0] === "search" && words !== "") await tellWords();
+	return plainTvctl(args);
+};
+const plays = new Plays(tvctl);
+const refreshPlays = () => plays.refresh().catch((error: unknown) => diagnostics.note("main", `no play history: ${(error as Error).message}`));
 // The services come from tvctl itself, so a new tvctl plugin needs no change here.
 let services: Service[] = [];
 try {
@@ -87,7 +96,14 @@ const options = {
 			quiet: quiet.on,
 		});
 	},
-	onAnswered: () => tree.kick(),
+	onHeard: (text: string) => {
+		words = text.trim();
+		if (words !== "") void tellWords();
+	},
+	onAnswered: () => {
+		tree.kick();
+		void refreshPlays();
+	},
 	quiet: () => quiet.on,
 	tools,
 	memory,
@@ -96,6 +112,7 @@ const options = {
 };
 
 if (once !== undefined) {
+	await refreshPlays();
 	const realtime = new Realtime({ ...options, text: true });
 	await realtime.connect();
 	await realtime.say(once);
@@ -113,6 +130,7 @@ try {
 } catch (error) {
 	diagnostics.note("main", `tvctl setup failed: ${(error as Error).message}`);
 }
+await refreshPlays();
 
 // The microphone's peak level, logged once a minute (a silent microphone is the usual reason for no answers).
 let peak = 0;

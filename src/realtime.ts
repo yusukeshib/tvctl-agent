@@ -41,6 +41,8 @@ export type RealtimeOptions = {
 	quiet?: () => boolean;
 	/** A response is complete: a moment for background work on the memory. */
 	onAnswered?: () => void;
+	/** The user said something meant for the agent. */
+	onHeard?: (text: string) => void;
 };
 
 /** An assistant answer on its way to memory: written once its text and how much of it was heard are known. */
@@ -206,6 +208,7 @@ export class Realtime {
 		return new Promise((resolve) => {
 			this.onIdle = resolve;
 			this.options.memory.add("user", text);
+			this.options.onHeard?.(text);
 			this.send({ type: "conversation.item.create", item: { type: "message", role: "user", content: [{ type: "input_text", text }] } });
 			this.request();
 		});
@@ -357,6 +360,7 @@ export class Realtime {
 					break;
 				}
 				this.options.memory.add("user", text);
+				this.options.onHeard?.(text);
 				this.request();
 				break;
 			}
