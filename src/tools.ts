@@ -235,7 +235,7 @@ export type Service = {
 	/** Result kinds, and those `--kind` can filter by. */
 	kinds: string[];
 	kindFilter: string[];
-	/** Values for `--site` (the default site is not listed). */
+	/** Values for `--site` (the first is the default). */
 	sites: string[];
 	/** Orders of the service's own search for `--sort`, besides its default relevance. */
 	sorts: string[];
@@ -286,7 +286,7 @@ function searchTool(run: TvctlRun, services: Service[]): Tool | undefined {
 	const lines = services.map((sv) => {
 		const parts = [`${sv.name}: ${sv.description}`, `results: ${sv.kinds.join(", ")}`];
 		if (sv.kindFilter.length > 0) parts.push(`kind filters: ${sv.kindFilter.join(", ")}`);
-		if (sv.sites.length > 0) parts.push(`site: ${sv.sites.join(", ")} (default is the main site)`);
+		if (sv.sites.length > 0) parts.push(`site: ${sv.sites.join(", ")} (default is ${sv.sites[0]})`);
 		if (sv.sorts.length > 0) parts.push(`sort: ${sv.sorts.join(", ")} (default is relevance)`);
 		if (sv.region) parts.push(`plays only from ${sv.region.toUpperCase()} (tvctl routes it there)`);
 		return `- ${parts.join("; ")}`;

@@ -7,7 +7,7 @@ const PLUGINS = JSON.stringify({
 	external_dir: "/x",
 	plugins: [
 		{ name: "cast", description: "no search", search: null, region: null },
-		{ name: "primevideo", description: "Prime Video", search: { kinds: ["title"], kind_filter: [], sites: ["jp"] }, region: null },
+		{ name: "primevideo", description: "Prime Video", search: { kinds: ["title"], kind_filter: [], sites: ["us", "jp"] }, region: null },
 		{
 			name: "spotify",
 			description: "Spotify",
@@ -89,7 +89,7 @@ test("search_media is built from tvctl plugins", () => {
 	assert.deepEqual(props.sort?.enum, ["popular"]);
 	assert.match(search?.description ?? "", /youtube: YouTube; results: video; sort: popular \(default is relevance\)/);
 	assert.deepEqual(props.kind?.enum, ["album", "track"]);
-	assert.deepEqual(props.site?.enum, ["jp"]);
+	assert.deepEqual(props.site?.enum, ["jp", "us"]);
 	assert.match(search?.description ?? "", /tver: TVer; results: series, episode; plays only from JP/);
 	assert.equal(
 		createTools(async () => ({ ok: true, stdout: "", stderr: "" }), "m", []).some((t) => t.name === "search_media"),
