@@ -72,8 +72,9 @@ heard it.
 are requested as text and never spoken, and only the `speak` tool is heard, for answers to questions and
 for failures. "喋っていいよ" turns it off.
 
-Search results carry numbers instead of URLs, and `play` takes the number (`results.ts`, kept in
-`results.json`): the model cannot miscopy a URL.
+A search shows its results on the TV's home, numbered from 1, and `play` takes the number and reads the URL
+from `tvctl status`: the model cannot miscopy a URL, and "3番" means what the user sees, also after a search
+with the mouse.
 
 ## Logs
 

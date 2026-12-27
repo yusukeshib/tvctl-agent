@@ -15,7 +15,6 @@ import { openaiKey } from "./openai.ts";
 import { Plays, watching } from "./plays.ts";
 import { Quiet } from "./quiet.ts";
 import { Realtime } from "./realtime.ts";
-import { Results } from "./results.ts";
 import { Notes } from "./notes.ts";
 import { createTools, execTvctl, loadServices, playerState, type Service } from "./tools.ts";
 import { Trace } from "./trace.ts";
@@ -72,7 +71,7 @@ try {
 } catch (error) {
 	diagnostics.note("main", `no search: ${(error as Error).message}`);
 }
-const tools = createTools(tvctl, config.webSearchModel, services, notes, { memory, tree, plays }, quiet, new Results(beside("results.json")));
+const tools = createTools(tvctl, config.webSearchModel, services, notes, { memory, tree, plays }, quiet);
 const serviceNames = services.map((s) => s.name);
 const options = {
 	...config.realtime,

@@ -1,11 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "node:test";
 import { parseConfig } from "../src/config.ts";
-import { Results } from "../src/results.ts";
-import { condense, condenseSearch, createTools, parseServices, runTool } from "../src/tools.ts";
+import { condense, condenseSearch, createTools, parseServices, playerState, runTool } from "../src/tools.ts";
 
 const PLUGINS = JSON.stringify({
 	external_dir: "/x",
@@ -126,24 +122,42 @@ test("tools map to tvctl argv and report errors", async () => {
 	assert.equal(await runTool(tools, "nope", "{}"), "error: unknown tool nope");
 });
 
-test("results are played by number, across searches and restarts", async () => {
-	const path = join(mkdtempSync(join(tmpdir(), "results-")), "results.json");
+test("results are played by their number on the screen", async () => {
 	const calls: string[][] = [];
+	let search: unknown = null;
 	const run = async (args: string[]) => {
 		calls.push(args);
 		const results = [1, 2].map((n) => ({ kind: "episode", title: `t${n}`, url: `https://t/${String(args[2])}${n}` }));
-		return { ok: true, stdout: JSON.stringify(args[0] === "search" ? { results, total: 36 } : {}), stderr: "" };
+		if (args[0] === "search") search = { service: args[1], query: args[2], results, total: 36, searching: false };
+		return { ok: true, stdout: JSON.stringify(args[0] === "search" ? { results, total: 36 } : { home: true, service: null, player: null, search }), stderr: "" };
 	};
-	const make = () => createTools(run, "m", services, undefined, undefined, undefined, new Results(path));
-	const tools = make();
+	const tools = createTools(run, "m", services);
+	assert.equal(await runTool(tools, "play", '{"result":1}'), "error: no search results on the screen; search first");
 	assert.equal(await runTool(tools, "search_media", '{"service":"tver","query":"a"}'), "1. [episode] t1\n2. [episode] t2\n(2 of 36; all: true lists every one)");
-	assert.match(await runTool(make(), "search_media", '{"service":"tver","query":"b","all":true}'), /^3\. /);
-	assert.equal(calls[1]?.[4], "200");
-	const later = make();
-	await runTool(later, "play", '{"result":2}');
+	await runTool(tools, "play", '{"result":2,"search":"A"}');
 	assert.deepEqual(calls.at(-1), ["open", "https://t/a2"]);
-	await runTool(later, "play", '{"result":3}');
+	assert.match(await runTool(tools, "search_media", '{"service":"tver","query":"b","all":true}'), /^1\. /);
+	assert.equal(calls.at(-1)?.[4], "200");
+	// A number of the search before it plays nothing else.
+	assert.equal(await runTool(tools, "play", '{"result":2,"search":"a"}'), 'error: the screen now shows the results of "b", not of "a"; search again');
+	await runTool(tools, "play", '{"result":1}');
 	assert.deepEqual(calls.at(-1), ["open", "https://t/b1"]);
-	assert.equal(await runTool(later, "play", '{"result":99}'), "error: no search result 99; search again");
-	assert.equal(await runTool(later, "play", "{}"), "error: give result or url");
+	assert.equal(await runTool(tools, "play", '{"result":99}'), "error: no result 99; the screen shows 2");
+	assert.equal(await runTool(tools, "play", "{}"), "error: give result or url");
+	await runTool(tools, "home", '{"on":false}');
+	assert.deepEqual(calls.at(-1), ["home", "off"]);
+});
+
+test("the player state tells of the home and its results", async () => {
+	const state = (v: unknown) => playerState(async () => ({ ok: true, stdout: JSON.stringify(v), stderr: "" }));
+	const results = Array.from({ length: 12 }, (_, i) => ({ title: `t${i + 1}`, url: `u${i + 1}` }));
+	const search = { service: "tver", query: "VIVANT", results, searching: false };
+	const player = { title: "News", state: "playing", current_time: 5, volume: 30 };
+	assert.equal(await state({ home: true, service: null, player: null, search: null }), "nothing is playing, the home is shown");
+	assert.equal(await state({ home: false, service: "youtube", player, search }), 'youtube: "News"; playing; volume 30; subtitles off');
+	assert.equal(
+		await state({ home: true, service: "youtube", player, search }),
+		'youtube: "News"; playing; volume 30; subtitles off; the home covers the video, which plays on; on the home: search "VIVANT" on tver: 1. t1 2. t2 3. t3 4. t4 5. t5 6. t6 7. t7 8. t8 9. t9 10. t10 ... 12',
+	);
+	assert.match(await state({ home: true, player: null, open_error: "not logged in", search: { ...search, results: [], error: "boom" } }), /open failed: not logged in; search "VIVANT" on tver failed: boom/);
 });
