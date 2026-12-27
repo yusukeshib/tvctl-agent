@@ -5,7 +5,6 @@ import { log } from "./log.ts";
 import { clip, type Memory } from "./memory.ts";
 import { formatNotes, type Notes } from "./notes.ts";
 import { type Plays, reopen } from "./plays.ts";
-import type { Quiet } from "./quiet.ts";
 import type { Tree } from "./tree.ts";
 import { webSearch } from "./web.ts";
 
@@ -213,7 +212,7 @@ export type Tool = {
 	readsLog?: boolean;
 	/** A new result makes the earlier one useless: that one leaves the conversation. */
 	outdates?: boolean;
-	/** Speaks its result aloud (quiet mode is otherwise silent). */
+	/** Speaks its result aloud (nothing else does). */
 	speaks?: boolean;
 };
 
@@ -364,7 +363,7 @@ function pastTools(run: TvctlRun, { memory, tree, plays }: Past): Tool[] {
 	];
 }
 
-export function createTools(run: TvctlRun, webModel: string, services: Service[], notes?: Notes, past?: Past, quiet?: Quiet): Tool[] {
+export function createTools(run: TvctlRun, webModel: string, services: Service[], notes?: Notes, past?: Past): Tool[] {
 	const tvctl = (args: string[]) => call(run, args);
 	const memoryTools: Tool[] = notes
 		? [
@@ -389,32 +388,16 @@ export function createTools(run: TvctlRun, webModel: string, services: Service[]
 			]
 		: [];
 	const search = searchTool(run, services);
-	const quietTools: Tool[] = quiet
-		? [
-				{
-					name: "quiet",
-					description:
-						"Quiet mode: act without speaking. Turn it on when the user tells you not to talk (喋るな, 黙って, 報告しなくていい, 行動だけして), off when they want you to talk again (喋っていいよ).",
-					parameters: object({ on: choice([true, false]) }, ["on"]),
-					run: async (a) => {
-						quiet.set(a.on === true);
-						return quiet.on ? "quiet mode on" : "quiet mode off";
-					},
-					changesInstructions: true,
-				},
-				{
-					name: "speak",
-					description:
-						"Only for quiet mode, where nothing else you say is heard: say one short sentence aloud. Use it only to answer a question the user asked, or when what they asked for failed or cannot be found. Never to confirm, announce or apologize.",
-					parameters: object({ text: string() }, ["text"]),
-					run: async (a) => String(a.text),
-					speaks: true,
-				},
-			]
-		: [];
 	return [
 		...memoryTools,
-		...quietTools,
+		{
+			name: "speak",
+			description:
+				"Say one short sentence aloud; nothing else you write is heard. Use it only to answer a question the user asked, or when what they asked for failed or cannot be found. Never to confirm, announce or apologize.",
+			parameters: object({ text: string() }, ["text"]),
+			run: async (a) => String(a.text),
+			speaks: true,
+		},
 		...(past ? pastTools(run, past) : []),
 		...(search ? [search] : []),
 		{
