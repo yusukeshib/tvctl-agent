@@ -37,6 +37,8 @@ export type RealtimeOptions = {
 	diagnostics?: Diagnostics;
 	/** What the player shows now (one line), told to the model before it answers a turn when it changed. */
 	playerState?: () => Promise<string>;
+	/** Quiet mode: answers are not spoken, only what the `speak` tool says. */
+	quiet?: () => boolean;
 	/** A response is complete: a moment for background work on the memory. */
 	onAnswered?: () => void;
 };
@@ -63,6 +65,10 @@ export class Realtime {
 	private closing = false;
 	private phase: Phase = "idle";
 	private pending = false;
+	/** Quiet mode: the running response is not spoken, and its text is no part of the conversation log. */
+	private silent = false;
+	/** Quiet mode: what the next response says aloud. */
+	private speech: string | undefined;
 	/** Assistant items whose audio was cut off: further deltas are not played. */
 	private readonly cut = new Set<string>();
 	private playing: { itemId: string; contentIndex: number } | undefined;
@@ -124,6 +130,8 @@ export class Realtime {
 		this.session++;
 		this.phase = "idle";
 		this.pending = false;
+		this.silent = false;
+		this.speech = undefined;
 		this.toldState = "";
 		this.answers = new Map();
 	}
@@ -223,10 +231,17 @@ export class Realtime {
 				this.send({ type: "conversation.item.create", item: { type: "message", role: "system", content: [{ type: "input_text", text: `Player now: ${state}` }] } });
 			}
 		}
-		// Every turn received until now is in the conversation this response answers.
-		this.pending = false;
 		this.phase = "responding";
-		this.send({ type: "response.create" });
+		const speech = this.speech;
+		this.speech = undefined;
+		// Every turn received until now is in the conversation this response answers (one that only speaks a
+		// given sentence answers none).
+		if (speech === undefined) this.pending = false;
+		this.silent = speech === undefined && !this.options.text && this.options.quiet?.() === true;
+		if (speech !== undefined) {
+			this.send({ type: "response.create", response: { tool_choice: "none", instructions: `Say exactly this in Japanese and nothing else: ${speech}` } });
+		} else if (this.silent) this.send({ type: "response.create", response: { output_modalities: ["text"] } });
+		else this.send({ type: "response.create" });
 	}
 
 	/** Back to idle: answer a turn that arrived meanwhile. */
@@ -314,6 +329,8 @@ export class Realtime {
 			case "response.output_audio_transcript.done":
 			case "response.output_text.done": {
 				const itemId = String(event.item_id);
+				// Never heard, so not said.
+				if (this.silent) break;
 				this.answer(itemId).text = String(event.transcript ?? event.text ?? "");
 				this.remember(itemId);
 				break;
@@ -358,6 +375,7 @@ export class Realtime {
 			const started = performance.now();
 			const output = await runTool(this.options.tools, String(call.name), String(call.arguments ?? ""));
 			if (session !== this.session) return;
+			if (tool?.speaks && !this.options.text && !output.startsWith("error:") && this.options.quiet?.() === true) this.speech = output;
 			this.diag.tool(String(call.name), String(call.arguments ?? ""), output, performance.now() - started);
 			if (!output.startsWith("error:") && tool?.changesInstructions) refresh = true;
 			if (!tool?.readsLog) this.options.memory.add("result", output);
@@ -367,6 +385,13 @@ export class Realtime {
 		if (refresh) this.send({ type: "session.update", session: { type: "realtime", instructions: this.options.instructions() } });
 		// The continuation goes through the same path as a turn: fresh player state, pending turns included.
 		this.phase = "idle";
+		// Told to be quiet, or said what there was to say: nothing is left to answer.
+		const quietOnly = this.options.quiet?.() === true && calls.every((c) => c.name === "quiet");
+		if (quietOnly && !this.pending) {
+			this.options.onAnswered?.();
+			this.onIdle?.();
+			return;
+		}
 		void this.respond();
 	}
 }

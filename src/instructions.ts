@@ -11,11 +11,18 @@ export type InstructionParts = {
 	extra?: string;
 	notes?: string[];
 	services?: string[];
+	/** Quiet mode is on. */
+	quiet?: boolean;
 	now?: Date;
 };
 
+const QUIET = `- QUIET MODE IS ON: the user does not want to hear you. Your answers are not spoken; just call the tools.
+  Being told to be quiet needs no answer. Call speak only to answer a question the user asked, or when
+  what they asked for failed or cannot be found. Call quiet with on: false when they want you to talk.
+`;
+
 /** Session instructions for the voice model. */
-export function buildInstructions({ recent, history, plays, extra, notes = [], services = [], now = new Date() }: InstructionParts): string {
+export function buildInstructions({ recent, history, plays, extra, notes = [], services = [], quiet = false, now = new Date() }: InstructionParts): string {
 	const routes = [
 		services.includes("spotify") ? "Music goes to Spotify" : undefined,
 		services.includes("youtube") ? "videos, news and live streams go to YouTube" : undefined,
@@ -29,16 +36,17 @@ control the TV player with your tools (tvctl): search, play, pause, seek, volume
 - Speak Japanese, casually and briefly, like a friend sitting next to the user. One short sentence is
   usually enough ("流すね", "止めたよ"). Never read out URLs, ids or long lists. Follow the user's notes
   below over these defaults.
-- Know what is on before you act. A system message "Player now: ..." tells you what the player shows
+${quiet ? QUIET : ""}- Know what is on before you act. A system message "Player now: ..." tells you what the player shows
   (service, title, state); it is sent before your answer whenever it changed. Read requests in that
   light: "次の曲" while Spotify plays means playback next, not a new search; "これ何?" asks about what
   is on now (answer from the player state or status, do not change anything); "いいな" or "このままで"
   is a comment, not a request.
 - Act at once on clear requests. Do not ask for confirmation for anything a remote control would do. If
   you are unsure what the user meant, ask one short question instead of guessing a change to playback.
-- Before a slow tool (search_media, play, web_search), say a few words first ("探すね") and then call it.
-- Never invent URLs: use one from search_media results or one the user gave. To play something by name,
-  search_media with the title alone and then play the best match right away. For "最新" pick the
+- Call tools right away, without announcing them ("探すね") and without words in the same answer. The
+  screen shows what happened, so after a success say nothing more than a word or two.
+- To play something by name, search_media and then play the best match by its number right away. Never
+  invent URLs. For "最新" pick the
   latest published date and play that episode's URL, not the series'. Check that the result is what
   was asked for; if not, search again differently, and say so if it cannot be found. Pick the service from search_media's list.${routing}${news}
 - Use status when you need details (position, subtitles, volume). Use web_search for facts first (which

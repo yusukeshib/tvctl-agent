@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { buildInstructions } from "../src/instructions.ts";
 import { Memory } from "../src/memory.ts";
 import { Notes } from "../src/notes.ts";
+import { Quiet } from "../src/quiet.ts";
 import { heardPart, Realtime } from "../src/realtime.ts";
 import { createTools, playerState, runTool, type Tool } from "../src/tools.ts";
 import { judgeUtterance } from "../src/utterance.ts";
@@ -48,7 +49,7 @@ test("playerState leaves out the position", async () => {
 type Sent = Record<string, unknown>;
 
 /** A Realtime session on a fake socket: returns what it sent. */
-function session(state: () => Promise<string> | string, tools: Tool[] = [], instructions = () => "") {
+function session(state: () => Promise<string> | string, tools: Tool[] = [], instructions = () => "", quiet = () => false) {
 	const dir = mkdtempSync(join(tmpdir(), "rt-"));
 	const memory = new Memory(join(dir, "conversation.jsonl"));
 	const sent: Sent[] = [];
@@ -63,6 +64,7 @@ function session(state: () => Promise<string> | string, tools: Tool[] = [], inst
 			instructions,
 			tools,
 			memory,
+			quiet,
 			playerState: async () => state(),
 		},
 		{ audio() {}, end() {}, stop() {} },
@@ -210,4 +212,39 @@ test("notes read errors other than a missing file are not treated as no notes", 
 test("script heuristics apply to Japanese only", () => {
 	assert.equal(judgeUtterance("안녕하세요, 볼륨 낮춰 줘", "ko").answer, true);
 	assert.equal(judgeUtterance("안녕하세요.", "ja").answer, false);
+});
+
+test("quiet mode: 黙って gets no answer, actions are silent, only speak is heard", async () => {
+	const quiet = new Quiet(join(mkdtempSync(join(tmpdir(), "quiet-")), "quiet"));
+	const tools = createTools(async () => ({ ok: true, stdout: "{}", stderr: "" }), "m", [], undefined, undefined, quiet);
+	const s = session(() => "x", tools, () => "", () => quiet.on);
+	const done = (id: string, name?: string, args = "{}") =>
+		s.handle({ type: "response.done", response: { id, status: "completed", output: name ? [{ type: "function_call", name, call_id: id, arguments: args }] : [] } });
+	const creates = () => s.sent.filter((e) => e.type === "response.create").map((e) => e.response);
+	s.handle(turn("u1", "黙って"));
+	await tick();
+	assert.deepEqual(creates(), [undefined]);
+	done("r1", "quiet", '{"on":true}');
+	await tick(6);
+	assert.equal(creates().length, 1); // no "了解"
+	s.handle(turn("u2", "止めて"));
+	await tick();
+	done("r2", "playback", '{"action":"pause"}');
+	await tick(6);
+	const text = { output_modalities: ["text"] };
+	assert.deepEqual(creates().slice(1), [text, text]);
+	s.handle({ type: "response.output_text.done", item_id: "a1", text: "止めたよ" });
+	done("r3");
+	s.handle(turn("u3", "これ何?"));
+	await tick();
+	done("r4", "speak", '{"text":"VIVANTだよ"}');
+	await tick(6);
+	const spoken = creates().at(-1) as { instructions: string; tool_choice: string };
+	assert.match(spoken.instructions, /VIVANTだよ/);
+	assert.equal(spoken.tool_choice, "none");
+	done("r5");
+	await tick();
+	assert.equal(creates().length, 5);
+	assert.equal(s.memoryLines().includes("止めたよ"), false);
+	s.rt.close();
 });

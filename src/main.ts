@@ -13,7 +13,9 @@ import { log } from "./log.ts";
 import { Memory } from "./memory.ts";
 import { openaiKey } from "./openai.ts";
 import { Plays, watching } from "./plays.ts";
+import { Quiet } from "./quiet.ts";
 import { Realtime } from "./realtime.ts";
+import { Results } from "./results.ts";
 import { Notes } from "./notes.ts";
 import { createTools, execTvctl, loadServices, playerState, type Service } from "./tools.ts";
 import { Trace } from "./trace.ts";
@@ -59,6 +61,7 @@ const notes = new Notes(config.paths.notes);
 // Next to the log: what was played, and the log's summaries (made only by the long-running agent).
 const beside = (name: string) => join(dirname(config.paths.memory), name);
 const plays = new Plays(beside("plays.jsonl"));
+const quiet = new Quiet(beside("quiet"));
 const once = flag("--text");
 const tree = new Tree(beside("summaries.jsonl"), memory, once === undefined ? openaiSummarize(config.memory.summaryModel) : undefined);
 const tvctl = watching(execTvctl(config.paths.tvctl), plays);
@@ -69,7 +72,7 @@ try {
 } catch (error) {
 	diagnostics.note("main", `no search: ${(error as Error).message}`);
 }
-const tools = createTools(tvctl, config.webSearchModel, services, notes, { memory, tree, plays });
+const tools = createTools(tvctl, config.webSearchModel, services, notes, { memory, tree, plays }, quiet, new Results(beside("results.json")));
 const serviceNames = services.map((s) => s.name);
 const options = {
 	...config.realtime,
@@ -82,9 +85,11 @@ const options = {
 			extra: config.instructions,
 			notes: notes.list(),
 			services: serviceNames,
+			quiet: quiet.on,
 		});
 	},
 	onAnswered: () => tree.kick(),
+	quiet: () => quiet.on,
 	tools,
 	memory,
 	diagnostics,

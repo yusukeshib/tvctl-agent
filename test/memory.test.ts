@@ -180,6 +180,6 @@ test("instructions carry the past and tell the agent to use it", () => {
 
 test("condenseSearch shows what tells results apart", () => {
 	const r = { kind: "title", title: "The Boys", url: "u", type: "series", published: "2019", availability: "Included with Prime", description: "d".repeat(200) };
-	assert.equal(condenseSearch(JSON.stringify({ results: [r] })), `1. [title] The Boys (series, 2019, Included with Prime) u - ${"d".repeat(80)}…`);
+	assert.equal(condenseSearch(JSON.stringify({ results: [r] })), `1. [title] The Boys (series, 2019, Included with Prime) - ${"d".repeat(80)}…`);
 	assert.match(condenseSearch('{"results":[{"kind":"video","title":"V","url":"u","latest":true}]}'), /newest of the channel/);
 });

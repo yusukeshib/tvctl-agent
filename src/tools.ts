@@ -5,6 +5,8 @@ import { log } from "./log.ts";
 import { clip, type Memory } from "./memory.ts";
 import { formatNotes, type Notes } from "./notes.ts";
 import { type Plays, reopen } from "./plays.ts";
+import type { Quiet } from "./quiet.ts";
+import { Results } from "./results.ts";
 import type { Tree } from "./tree.ts";
 import { webSearch } from "./web.ts";
 
@@ -81,16 +83,18 @@ export function condense(output: string, options: { position?: boolean } = {}): 
 }
 
 /**
- * Search results as one line each: kind, title, details, url. tvctl gives every
- * service the same optional fields (see its README); a field a service does not
- * have is left out.
+ * Search results as one line each: number (for play), kind, title, details. tvctl
+ * gives every service the same optional fields (see its README); a field a service
+ * does not have is left out.
  */
-export function condenseSearch(output: string): string {
-	const data = JSON.parse(output) as { results?: Record<string, Json>[] };
+export function condenseSearch(output: string, numbers = new Results()): string {
+	const data = JSON.parse(output) as { results?: Record<string, Json>[]; total?: number };
 	const results = data.results ?? [];
 	if (results.length === 0) return "no results";
 	const text = (v: Json | undefined) => (typeof v === "string" && v !== "" ? v : undefined);
-	return results
+	const first = numbers.add(results.map((r) => brief(r.url)));
+	const total = typeof data.total === "number" && data.total > results.length ? `\n(${results.length} of ${data.total}; all: true lists every one)` : "";
+	const lines = results
 		.map((r, i) => {
 			const until = text(r.available_until);
 			const details = [
@@ -113,9 +117,10 @@ export function condenseSearch(output: string): string {
 				.filter((v) => v !== undefined)
 				.join(", ");
 			const about = text(r.description);
-			return `${i + 1}. [${brief(r.kind)}] ${brief(r.title)}${details ? ` (${details})` : ""} ${brief(r.url)}${about ? ` - ${clip(about, 80)}` : ""}`;
+			return `${first + i}. [${brief(r.kind)}] ${brief(r.title)}${details ? ` (${details})` : ""}${about ? ` - ${clip(about, results.length > 10 ? 40 : 80)}` : ""}`;
 		})
 		.join("\n");
+	return lines + total;
 }
 
 /** Runs tvctl; starts the server and retries once when it is not running. */
@@ -144,6 +149,8 @@ export type Tool = {
 	changesInstructions?: boolean;
 	/** Looks things up in the log: neither the call nor its result is logged. */
 	readsLog?: boolean;
+	/** Speaks its result aloud (quiet mode is otherwise silent). */
+	speaks?: boolean;
 };
 
 const string = (description?: string): Schema => (description ? { type: "string", description } : { type: "string" });
@@ -207,7 +214,7 @@ export async function loadServices(run: TvctlRun): Promise<Service[]> {
 const union = (lists: string[][]): string[] => [...new Set(lists.flat())].sort();
 
 /** search_media, built from the services tvctl reports; undefined when there are none. */
-function searchTool(run: TvctlRun, services: Service[]): Tool | undefined {
+function searchTool(run: TvctlRun, services: Service[], results: Results): Tool | undefined {
 	if (services.length === 0) return undefined;
 	const kinds = union(services.map((s) => s.kindFilter));
 	const sites = union(services.map((s) => s.sites));
@@ -223,22 +230,23 @@ function searchTool(run: TvctlRun, services: Service[]): Tool | undefined {
 	const properties: Record<string, Schema> = {
 		service: choice(services.map((sv) => sv.name)),
 		query: string(),
+		all: choice([true, false], "List up to 200 results instead of 30, e.g. every episode of a long show."),
 	};
 	if (kinds.length > 0) properties.kind = choice(kinds, "Only for services that list kind filters.");
 	if (sites.length > 0) properties.site = choice(sites, "Only for services that list sites, e.g. jp for a Japanese store or account.");
 	if (sorts.length > 0) properties.sort = choice(sorts, "The service's own order; only for services that list sorts.");
 	return {
 		name: "search_media",
-		description: `Search a service for something to play; returns titles with URLs for play. Query with the title, artist or topic alone, without words like 最新, 今週 or 放送分. Results are in the service's order, not by date: for the latest, compare the published dates (a TVer show's episodes and a YouTube channel's newest videos come newest first; sort popular does not find new ones). If nothing fits, try another spelling or another service. Services:\n${lines.join("\n")}`,
+		description: `Search a service for something to play; returns numbered titles for play. Query with the title, artist or topic alone, without words like 最新, 今週 or 放送分; on TVer an episode number or year may follow the title (VIVANT 第11話). Write foreign titles in their own spelling (VIVANT, not ビバン). Episode numbers can run on over seasons: the first episode of a season is the oldest one of that season or year in the list, whatever its number. Results are in the service's order, not by date: for the latest, compare the published dates (a TVer show's episodes and a YouTube channel's newest videos come newest first; sort popular does not find new ones). If nothing fits, try another spelling or another service. Services:\n${lines.join("\n")}`,
 		parameters: object(properties, ["service", "query"]),
 		run: (a) => {
 			const service = services.find((sv) => sv.name === a.service);
 			if (service === undefined) throw new Error(`unknown service ${String(a.service)}`);
-			const argv = ["search", service.name, String(a.query), "--limit", "10"];
+			const argv = ["search", service.name, String(a.query), "--limit", a.all === true ? "200" : "30"];
 			if (s(a.kind) && service.kindFilter.includes(String(a.kind))) argv.push("--kind", String(a.kind));
 			if (s(a.site) && service.sites.includes(String(a.site))) argv.push("--site", String(a.site));
 			if (s(a.sort) && service.sorts.includes(String(a.sort))) argv.push("--sort", String(a.sort));
-			return call(run, argv, condenseSearch);
+			return call(run, argv, (out) => condenseSearch(out, results));
 		},
 	};
 }
@@ -285,7 +293,7 @@ function pastTools(run: TvctlRun, { memory, tree, plays }: Past): Tool[] {
 	];
 }
 
-export function createTools(run: TvctlRun, webModel: string, services: Service[], notes?: Notes, past?: Past): Tool[] {
+export function createTools(run: TvctlRun, webModel: string, services: Service[], notes?: Notes, past?: Past, quiet?: Quiet, results = new Results()): Tool[] {
 	const tvctl = (args: string[]) => call(run, args);
 	const memoryTools: Tool[] = notes
 		? [
@@ -309,25 +317,51 @@ export function createTools(run: TvctlRun, webModel: string, services: Service[]
 				},
 			]
 		: [];
-	const search = searchTool(run, services);
+	const search = searchTool(run, services, results);
+	const quietTools: Tool[] = quiet
+		? [
+				{
+					name: "quiet",
+					description:
+						"Quiet mode: act without speaking. Turn it on when the user tells you not to talk (喋るな, 黙って, 報告しなくていい, 行動だけして), off when they want you to talk again (喋っていいよ).",
+					parameters: object({ on: choice([true, false]) }, ["on"]),
+					run: async (a) => {
+						quiet.set(a.on === true);
+						return quiet.on ? "quiet mode on" : "quiet mode off";
+					},
+					changesInstructions: true,
+				},
+				{
+					name: "speak",
+					description:
+						"Only for quiet mode, where nothing else you say is heard: say one short sentence aloud. Use it only to answer a question the user asked, or when what they asked for failed or cannot be found. Never to confirm, announce or apologize.",
+					parameters: object({ text: string() }, ["text"]),
+					run: async (a) => String(a.text),
+					speaks: true,
+				},
+			]
+		: [];
 	return [
 		...memoryTools,
+		...quietTools,
 		...(past ? pastTools(run, past) : []),
 		...(search ? [search] : []),
 		{
 			name: "play",
-			description: "Open a URL in the player (fullscreen by default) and start it. Use only URLs from search results or the user, never invented ones.",
+			description: "Open something in the player (fullscreen by default) and start it: a search result by its number, or a URL (only one the user or play_history gave, never an invented one).",
 			parameters: object(
 				{
+					result: { type: "integer", description: "Number of a search_media result" },
 					url: string(),
 					start: string("Start position, e.g. 90 or 1:30"),
 					subtitles: string("Subtitle language, e.g. ja"),
 					windowed: choice([true, false]),
 				},
-				["url"],
 			),
-			run: (a) => {
-				const argv = ["open", String(a.url)];
+			run: async (a) => {
+				const url = typeof a.result === "number" ? results.url(a.result) : s(a.url);
+				if (url === undefined) throw new Error("give result or url");
+				const argv = ["open", url];
 				if (s(a.start)) argv.push("--start", String(a.start));
 				if (s(a.subtitles)) argv.push("--subtitles", String(a.subtitles));
 				if (a.windowed === true) argv.push("--windowed");

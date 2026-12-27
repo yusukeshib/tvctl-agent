@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { parseConfig } from "../src/config.ts";
+import { Results } from "../src/results.ts";
 import { condense, condenseSearch, createTools, parseServices, runTool } from "../src/tools.ts";
 
 const PLUGINS = JSON.stringify({
@@ -58,10 +62,10 @@ test("condenseSearch lists results one per line", () => {
 	assert.equal(
 		out,
 		[
-			"1. [video] News (NTV, LIVE now) https://y/1",
-			"2. [video] Talk (TED, 2019-05, 1:02:03, 1234 views) https://y/3",
-			"3. [track] First Love (Hikaru Utada, 4:17) https://s/2",
-			"4. [episode] 後編 (TBS, 水曜日のダウンタウン, 2026-12-23, until 2027-01-20) https://t/4",
+			"1. [video] News (NTV, LIVE now)",
+			"2. [video] Talk (TED, 2019-05, 1:02:03, 1234 views)",
+			"3. [track] First Love (Hikaru Utada, 4:17)",
+			"4. [episode] 後編 (TBS, 水曜日のダウンタウン, 2026-12-23, until 2027-01-20)",
 		].join("\n"),
 	);
 	assert.equal(condenseSearch('{"results":[]}'), "no results");
@@ -104,20 +108,42 @@ test("tools map to tvctl argv and report errors", async () => {
 		return args[0] === "open" ? { ok: false, stdout: "", stderr: "error: not logged in" } : { ok: true, stdout: '{"results":[]}', stderr: "" };
 	}, "m", services);
 	assert.equal(await runTool(tools, "search_media", '{"service":"spotify","query":"宇多田ヒカル","kind":"album"}'), "no results");
-	assert.deepEqual(calls[0], ["search", "spotify", "宇多田ヒカル", "--limit", "10", "--kind", "album"]);
+	assert.deepEqual(calls[0], ["search", "spotify", "宇多田ヒカル", "--limit", "30", "--kind", "album"]);
 	await runTool(tools, "seek", '{"position":"+5m"}');
 	assert.deepEqual(calls[1], ["forward", "5m"]);
 	// site and kind go only to services that take them.
 	await runTool(tools, "search_media", '{"service":"primevideo","query":"q","site":"jp","kind":"album"}');
-	assert.deepEqual(calls[2], ["search", "primevideo", "q", "--limit", "10", "--site", "jp"]);
+	assert.deepEqual(calls[2], ["search", "primevideo", "q", "--limit", "30", "--site", "jp"]);
 	await runTool(tools, "search_media", '{"service":"tver","query":"水曜日のダウンタウン","site":"jp"}');
-	assert.deepEqual(calls[3], ["search", "tver", "水曜日のダウンタウン", "--limit", "10"]);
+	assert.deepEqual(calls[3], ["search", "tver", "水曜日のダウンタウン", "--limit", "30"]);
 	assert.equal(await runTool(tools, "search_media", '{"service":"hulu","query":"q"}'), "error: unknown service hulu");
 	// sort goes only to services that offer it.
 	await runTool(tools, "search_media", '{"service":"youtube","query":"q","sort":"popular"}');
-	assert.deepEqual(calls[4], ["search", "youtube", "q", "--limit", "10", "--sort", "popular"]);
+	assert.deepEqual(calls[4], ["search", "youtube", "q", "--limit", "30", "--sort", "popular"]);
 	await runTool(tools, "search_media", '{"service":"spotify","query":"q","sort":"popular"}');
-	assert.deepEqual(calls[5], ["search", "spotify", "q", "--limit", "10"]);
+	assert.deepEqual(calls[5], ["search", "spotify", "q", "--limit", "30"]);
 	assert.equal(await runTool(tools, "play", '{"url":"https://x"}'), "error: not logged in");
 	assert.equal(await runTool(tools, "nope", "{}"), "error: unknown tool nope");
+});
+
+test("results are played by number, across searches and restarts", async () => {
+	const path = join(mkdtempSync(join(tmpdir(), "results-")), "results.json");
+	const calls: string[][] = [];
+	const run = async (args: string[]) => {
+		calls.push(args);
+		const results = [1, 2].map((n) => ({ kind: "episode", title: `t${n}`, url: `https://t/${String(args[2])}${n}` }));
+		return { ok: true, stdout: JSON.stringify(args[0] === "search" ? { results, total: 36 } : {}), stderr: "" };
+	};
+	const make = () => createTools(run, "m", services, undefined, undefined, undefined, new Results(path));
+	const tools = make();
+	assert.equal(await runTool(tools, "search_media", '{"service":"tver","query":"a"}'), "1. [episode] t1\n2. [episode] t2\n(2 of 36; all: true lists every one)");
+	assert.match(await runTool(make(), "search_media", '{"service":"tver","query":"b","all":true}'), /^3\. /);
+	assert.equal(calls[1]?.[4], "200");
+	const later = make();
+	await runTool(later, "play", '{"result":2}');
+	assert.deepEqual(calls.at(-1), ["open", "https://t/a2"]);
+	await runTool(later, "play", '{"result":3}');
+	assert.deepEqual(calls.at(-1), ["open", "https://t/b1"]);
+	assert.equal(await runTool(later, "play", '{"result":99}'), "error: no search result 99; search again");
+	assert.equal(await runTool(later, "play", "{}"), "error: give result or url");
 });
