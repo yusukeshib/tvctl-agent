@@ -348,14 +348,13 @@ export function createTools(run: TvctlRun, webModel: string, services: Service[]
 		...(search ? [search] : []),
 		{
 			name: "play",
-			description: "Open something in the player (fullscreen by default) and start it: a search result by its number, or a URL (only one the user or play_history gave, never an invented one).",
+			description: "Open something in the player and start it (the window stays as it is, fullscreen or not): a search result by its number, or a URL (only one the user or play_history gave, never an invented one).",
 			parameters: object(
 				{
 					result: { type: "integer", description: "Number of a search_media result" },
 					url: string(),
 					start: string("Start position, e.g. 90 or 1:30"),
 					subtitles: string("Subtitle language, e.g. ja"),
-					windowed: choice([true, false]),
 				},
 			),
 			run: async (a) => {
@@ -364,14 +363,13 @@ export function createTools(run: TvctlRun, webModel: string, services: Service[]
 				const argv = ["open", url];
 				if (s(a.start)) argv.push("--start", String(a.start));
 				if (s(a.subtitles)) argv.push("--subtitles", String(a.subtitles));
-				if (a.windowed === true) argv.push("--windowed");
 				return tvctl(argv);
 			},
 		},
 		{
 			name: "playback",
-			description: "Play, pause, toggle, next/previous item or episode, or close the player.",
-			parameters: object({ action: choice(["play", "pause", "toggle", "next", "prev", "close"]) }, ["action"]),
+			description: "Play, pause, toggle, next/previous item or episode, or stop (ends playback and closes the player).",
+			parameters: object({ action: choice(["play", "pause", "toggle", "next", "prev", "stop"]) }, ["action"]),
 			run: (a) => tvctl([String(a.action)]),
 		},
 		{
