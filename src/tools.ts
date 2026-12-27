@@ -445,6 +445,12 @@ export function createTools(run: TvctlRun, webModel: string, services: Service[]
 			run: (a) => tvctl([String(a.action)]),
 		},
 		{
+			name: "clear_search",
+			description: "Take the last search and its results off the TV's home (検索を消して), which then shows what was watched.",
+			parameters: object({}),
+			run: () => tvctl(["search", "--clear"]),
+		},
+		{
 			name: "home",
 			description:
 				"The TV's home screen with the search results. on: show it over what plays, which goes on behind it. off: back to the video (動画に戻して), when the home covers one.",
