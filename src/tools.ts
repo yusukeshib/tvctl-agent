@@ -6,7 +6,6 @@ import { clip, type Memory } from "./memory.ts";
 import { formatNotes, type Notes } from "./notes.ts";
 import { type Plays, reopen } from "./plays.ts";
 import type { Quiet } from "./quiet.ts";
-import { Results } from "./results.ts";
 import type { Tree } from "./tree.ts";
 import { webSearch } from "./web.ts";
 
@@ -78,21 +77,84 @@ export function condense(output: string, options: { position?: boolean } = {}): 
 	if (window !== undefined && window.fullscreen === true) parts.push("fullscreen");
 	if (top.warning !== undefined) parts.push(`warning: ${brief(top.warning)}`);
 	if (top.pending !== undefined) parts.push(`pending: ${brief(top.pending)}`);
-	if (parts.length === 0) return brief(top).slice(0, 400);
+	if (parts.length === 0) return top.home === true ? "the home is shown" : brief(top).slice(0, 400);
 	return parts.join("; ").slice(0, 480);
 }
 
+type Result = Record<string, Json>;
+
+/** The search on the TV's home screen, from tvctl status. */
+export type Shown = { service: string; query: string; results: Result[]; total?: number; searching: boolean; error?: string };
+
+export function parseShown(output: string): Shown | undefined {
+	const search = obj_(obj_(JSON.parse(output) as Json)?.search);
+	if (search === undefined) return undefined;
+	return {
+		service: brief(search.service),
+		query: brief(search.query),
+		results: Array.isArray(search.results) ? search.results.map(obj_).filter((r) => r !== undefined) : [],
+		...(typeof search.total === "number" ? { total: search.total } : {}),
+		searching: search.searching === true,
+		...(typeof search.error === "string" ? { error: search.error } : {}),
+	};
+}
+
+const plain = (query: string) => query.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
+
 /**
- * Search results as one line each: number (for play), kind, title, details. tvctl
+ * The URL of a numbered result on the screen. The numbers start at 1 for every search, the user's own
+ * with the mouse too, so with `query` a number of another search is refused instead of playing
+ * something else.
+ */
+export function shownUrl(output: string, number: number, query?: string): string {
+	const shown = parseShown(output);
+	if (shown === undefined) throw new Error("no search results on the screen; search first");
+	if (query !== undefined && plain(query) !== plain(shown.query)) {
+		throw new Error(`the screen now shows the results of "${shown.query}", not of "${query}"; search again`);
+	}
+	const url = shown.results[number - 1]?.url;
+	if (typeof url !== "string") throw new Error(`no result ${number}; the screen shows ${shown.results.length}`);
+	return url;
+}
+
+/** The home and its search in a line, with the first titles by number; empty when nothing is to tell. */
+function condenseHome(output: string, titles: number): string {
+	const top = obj_(JSON.parse(output) as Json);
+	const parts: string[] = [];
+	if (top?.home === true) parts.push(obj_(top.player) ? "the home covers the video, which plays on" : "nothing is playing, the home is shown");
+	if (typeof top?.open_error === "string") parts.push(`the last open failed: ${top.open_error.slice(0, 200)}`);
+	// Behind the player the results are not on the screen.
+	const shown = top?.home === true ? parseShown(output) : undefined;
+	if (shown) {
+		const what = `search "${shown.query}" on ${shown.service}`;
+		if (shown.searching) parts.push(`${what} is running`);
+		else if (shown.error !== undefined) parts.push(`${what} failed: ${shown.error.slice(0, 200)}`);
+		else {
+			const list = shown.results.slice(0, titles).map((r, i) => `${i + 1}. ${clip(brief(r.title), 40)}`);
+			const rest = shown.results.length > titles ? ` ... ${shown.results.length}` : "";
+			parts.push(`on the home: ${what}: ${list.join(" ")}${rest}`);
+		}
+	}
+	return parts.join("; ");
+}
+
+/** tvctl status for the model: the player, and the home with its results. */
+export function condenseStatus(output: string, options: { position?: boolean; titles?: number } = {}): string {
+	const home = condenseHome(output, options.titles ?? 10);
+	const player = obj_(obj_(JSON.parse(output) as Json)?.player) ? condense(output, options) : "";
+	return [player, home].filter((x) => x !== "").join("; ") || "nothing is playing";
+}
+
+/**
+ * Search results as one line each: number (as on the screen, for play), kind, title, details. tvctl
  * gives every service the same optional fields (see its README); a field a service
  * does not have is left out.
  */
-export function condenseSearch(output: string, numbers = new Results()): string {
+export function condenseSearch(output: string): string {
 	const data = JSON.parse(output) as { results?: Record<string, Json>[]; total?: number };
 	const results = data.results ?? [];
 	if (results.length === 0) return "no results";
 	const text = (v: Json | undefined) => (typeof v === "string" && v !== "" ? v : undefined);
-	const first = numbers.add(results.map((r) => brief(r.url)));
 	const total = typeof data.total === "number" && data.total > results.length ? `\n(${results.length} of ${data.total}; all: true lists every one)` : "";
 	const lines = results
 		.map((r, i) => {
@@ -117,7 +179,7 @@ export function condenseSearch(output: string, numbers = new Results()): string 
 				.filter((v) => v !== undefined)
 				.join(", ");
 			const about = text(r.description);
-			return `${first + i}. [${brief(r.kind)}] ${brief(r.title)}${details ? ` (${details})` : ""}${about ? ` - ${clip(about, results.length > 10 ? 40 : 80)}` : ""}`;
+			return `${i + 1}. [${brief(r.kind)}] ${brief(r.title)}${details ? ` (${details})` : ""}${about ? ` - ${clip(about, results.length > 10 ? 40 : 80)}` : ""}`;
 		})
 		.join("\n");
 	return lines + total;
@@ -214,7 +276,7 @@ export async function loadServices(run: TvctlRun): Promise<Service[]> {
 const union = (lists: string[][]): string[] => [...new Set(lists.flat())].sort();
 
 /** search_media, built from the services tvctl reports; undefined when there are none. */
-function searchTool(run: TvctlRun, services: Service[], results: Results): Tool | undefined {
+function searchTool(run: TvctlRun, services: Service[]): Tool | undefined {
 	if (services.length === 0) return undefined;
 	const kinds = union(services.map((s) => s.kindFilter));
 	const sites = union(services.map((s) => s.sites));
@@ -237,7 +299,7 @@ function searchTool(run: TvctlRun, services: Service[], results: Results): Tool 
 	if (sorts.length > 0) properties.sort = choice(sorts, "The service's own order; only for services that list sorts.");
 	return {
 		name: "search_media",
-		description: `Search a service for something to play; returns numbered titles for play. Query with the title, artist or topic alone, without words like 最新, 今週 or 放送分; on TVer an episode number or year may follow the title (VIVANT 第11話). Write foreign titles in their own spelling (VIVANT, not ビバン). Episode numbers can run on over seasons: the first episode of a season is the oldest one of that season or year in the list, whatever its number. Results are in the service's order, not by date: for the latest, compare the published dates (a TVer show's episodes and a YouTube channel's newest videos come newest first; sort popular does not find new ones). If nothing fits, try another spelling or another service. Services:\n${lines.join("\n")}`,
+		description: `Search a service for something to play; shows the results on the TV and returns them, numbered from 1 as on the screen, for play. Query with the title, artist or topic alone, without words like 最新, 今週 or 放送分; on TVer an episode number or year may follow the title (VIVANT 第11話). Write foreign titles in their own spelling (VIVANT, not ビバン). Episode numbers can run on over seasons: the first episode of a season is the oldest one of that season or year in the list, whatever its number. Results are in the service's order, not by date: for the latest, compare the published dates (a TVer show's episodes and a YouTube channel's newest videos come newest first; sort popular does not find new ones). If nothing fits, try another spelling or another service. Services:\n${lines.join("\n")}`,
 		parameters: object(properties, ["service", "query"]),
 		run: (a) => {
 			const service = services.find((sv) => sv.name === a.service);
@@ -246,7 +308,7 @@ function searchTool(run: TvctlRun, services: Service[], results: Results): Tool 
 			if (s(a.kind) && service.kindFilter.includes(String(a.kind))) argv.push("--kind", String(a.kind));
 			if (s(a.site) && service.sites.includes(String(a.site))) argv.push("--site", String(a.site));
 			if (s(a.sort) && service.sorts.includes(String(a.sort))) argv.push("--sort", String(a.sort));
-			return call(run, argv, (out) => condenseSearch(out, results));
+			return call(run, argv, condenseSearch);
 		},
 	};
 }
@@ -293,7 +355,7 @@ function pastTools(run: TvctlRun, { memory, tree, plays }: Past): Tool[] {
 	];
 }
 
-export function createTools(run: TvctlRun, webModel: string, services: Service[], notes?: Notes, past?: Past, quiet?: Quiet, results = new Results()): Tool[] {
+export function createTools(run: TvctlRun, webModel: string, services: Service[], notes?: Notes, past?: Past, quiet?: Quiet): Tool[] {
 	const tvctl = (args: string[]) => call(run, args);
 	const memoryTools: Tool[] = notes
 		? [
@@ -317,7 +379,7 @@ export function createTools(run: TvctlRun, webModel: string, services: Service[]
 				},
 			]
 		: [];
-	const search = searchTool(run, services, results);
+	const search = searchTool(run, services);
 	const quietTools: Tool[] = quiet
 		? [
 				{
@@ -348,17 +410,18 @@ export function createTools(run: TvctlRun, webModel: string, services: Service[]
 		...(search ? [search] : []),
 		{
 			name: "play",
-			description: "Open something in the player and start it (the window stays as it is, fullscreen or not): a search result by its number, or a URL (only one the user or play_history gave, never an invented one).",
+			description: "Open something in the player and start it (the window stays as it is, fullscreen or not): a result on the screen by its number (from your search_media, or the user's own search in the player state), or a URL (only one the user or play_history gave, never an invented one).",
 			parameters: object(
 				{
-					result: { type: "integer", description: "Number of a search_media result" },
+					result: { type: "integer", description: "Number of the result, as on the screen" },
+					search: string("With result: the query of the search it belongs to"),
 					url: string(),
 					start: string("Start position, e.g. 90 or 1:30"),
 					subtitles: string("Subtitle language, e.g. ja"),
 				},
 			),
 			run: async (a) => {
-				const url = typeof a.result === "number" ? results.url(a.result) : s(a.url);
+				const url = typeof a.result === "number" ? await call(run, ["status"], (out) => shownUrl(out, Number(a.result), s(a.search))) : s(a.url);
 				if (url === undefined) throw new Error("give result or url");
 				const argv = ["open", url];
 				if (s(a.start)) argv.push("--start", String(a.start));
@@ -368,9 +431,16 @@ export function createTools(run: TvctlRun, webModel: string, services: Service[]
 		},
 		{
 			name: "playback",
-			description: "Play, pause, toggle, next/previous item or episode, or stop (ends playback and closes the player).",
+			description: "Play, pause, toggle, next/previous item or episode, or stop (ends playback; the home stays).",
 			parameters: object({ action: choice(["play", "pause", "toggle", "next", "prev", "stop"]) }, ["action"]),
 			run: (a) => tvctl([String(a.action)]),
+		},
+		{
+			name: "home",
+			description:
+				"The TV's home screen with the search results. on: show it over what plays, which goes on behind it. off: back to the video (動画に戻して), when the home covers one.",
+			parameters: object({ on: choice([true, false]) }, ["on"]),
+			run: (a) => tvctl(["home", a.on === true ? "on" : "off"]),
 		},
 		{
 			name: "seek",
@@ -440,9 +510,9 @@ export function createTools(run: TvctlRun, webModel: string, services: Service[]
 		},
 		{
 			name: "status",
-			description: "What is playing now: service, title, state, position, volume, subtitles.",
+			description: "What is playing now: service, title, state, position, volume, subtitles; and the results on the home.",
 			parameters: object({}),
-			run: () => tvctl(["status"]),
+			run: () => call(run, ["status"], (out) => condenseStatus(out, { titles: 30 })),
 		},
 		{
 			name: "web_search",
@@ -458,7 +528,7 @@ export function createTools(run: TvctlRun, webModel: string, services: Service[]
 export async function playerState(run: TvctlRun): Promise<string> {
 	const result = await run(["status"]);
 	if (!result.ok) return result.stderr.replace(/^error:\s*/, "").trim().slice(0, 200) || "unknown";
-	return condense(result.stdout, { position: false });
+	return condenseStatus(result.stdout, { position: false });
 }
 
 /** Runs a tool call; errors become the tool's output so the model can say what went wrong. */
