@@ -51,7 +51,19 @@ type Answer = { text?: string; bytes: number; audioDone: boolean; playedMs?: num
  * responding (from our response.create until response.done or its error), or tools (running calls).
  * A user turn that arrives while not idle sets `pending` and is answered when the phase returns to idle.
  */
-type Phase = "idle" | "preparing" | "responding" | "tools";
+type Phase = "idle" | "preparing" | "responding" | "tools" | "waiting";
+
+/** How often a response refused by the rate limit is asked for again. */
+const RETRIES = 5;
+
+/** Milliseconds to wait before asking again, when a response failed at the rate limit. */
+export function rateLimitWait(details: unknown): number | undefined {
+	const error = (details as { error?: { code?: string; message?: string } } | undefined)?.error;
+	if (error?.code !== "rate_limit_exceeded") return undefined;
+	const said = /try again in ([\d.]+)(ms|s)/.exec(error.message ?? "");
+	const ms = said ? Number(said[1]) * (said[2] === "s" ? 1000 : 1) : 2000;
+	return Math.min(Math.ceil(ms) + 200, 20_000);
+}
 
 export class Realtime {
 	private readonly options: RealtimeOptions;
@@ -69,6 +81,13 @@ export class Realtime {
 	private silent = false;
 	/** Quiet mode: what the next response says aloud. */
 	private speech: string | undefined;
+	/** What the running response says aloud, kept for a retry. */
+	private speaking: string | undefined;
+	/** Times in a row the rate limit refused a response. */
+	private refused = 0;
+	/** Results of tools whose next call makes them useless (see Tool.outdates), by tool name. */
+	private outputs = new Map<string, { id: string; callId: string; after?: string }>();
+	private outputCount = 0;
 	/** Assistant items whose audio was cut off: further deltas are not played. */
 	private readonly cut = new Set<string>();
 	private playing: { itemId: string; contentIndex: number } | undefined;
@@ -132,6 +151,9 @@ export class Realtime {
 		this.pending = false;
 		this.silent = false;
 		this.speech = undefined;
+		this.speaking = undefined;
+		this.refused = 0;
+		this.outputs = new Map();
 		this.toldState = "";
 		this.answers = new Map();
 	}
@@ -234,6 +256,7 @@ export class Realtime {
 		this.phase = "responding";
 		const speech = this.speech;
 		this.speech = undefined;
+		this.speaking = speech;
 		// Every turn received until now is in the conversation this response answers (one that only speaks a
 		// given sentence answers none).
 		if (speech === undefined) this.pending = false;
@@ -248,6 +271,33 @@ export class Realtime {
 	private idle(): void {
 		this.phase = "idle";
 		if (this.pending) this.request();
+	}
+
+	/** Asks again once the rate limit allows it; turns that arrive meanwhile are in that response too. */
+	private retry(waitMs: number): void {
+		const session = this.session;
+		this.refused++;
+		this.phase = "waiting";
+		this.diag.note("response", `rate limit: asking again in ${waitMs} ms (${this.refused}/${RETRIES})`);
+		setTimeout(() => {
+			if (session !== this.session || this.closing) return;
+			// A newer turn matters more than the sentence that was to be said.
+			if (!this.pending) this.speech = this.speaking;
+			void this.respond();
+		}, waitMs);
+	}
+
+	/** Shortens the tool's previous result in the conversation: every response sends (and counts) all of it again. */
+	private outdate(name: string): void {
+		const old = this.outputs.get(name);
+		if (old === undefined) return;
+		this.outputs.delete(name);
+		this.send({ type: "conversation.item.delete", item_id: old.id });
+		this.send({
+			type: "conversation.item.create",
+			...(old.after !== undefined ? { previous_item_id: old.after } : {}),
+			item: { type: "function_call_output", call_id: old.callId, output: "(outdated: replaced by a later call)" },
+		});
 	}
 
 	private send(event: Event): void {
@@ -337,13 +387,19 @@ export class Realtime {
 			}
 			case "response.done": {
 				this.lastActivity = Date.now();
-				const response = event.response as { status?: string; output?: OutputItem[] };
+				const response = event.response as { status?: string; status_details?: unknown; output?: OutputItem[] };
 				// A cancelled response may never send output_audio.done: its audio is complete now.
 				for (const item of response.output ?? []) {
 					if (item.id === undefined || !this.answers.has(item.id)) continue;
 					this.answer(item.id).audioDone = true;
 					this.remember(item.id);
 				}
+				const wait = response.status === "failed" ? rateLimitWait(response.status_details) : undefined;
+				if (wait !== undefined && this.refused < RETRIES) {
+					this.retry(wait);
+					break;
+				}
+				this.refused = 0;
 				void this.finish(response);
 				break;
 			}
@@ -379,7 +435,13 @@ export class Realtime {
 			this.diag.tool(String(call.name), String(call.arguments ?? ""), output, performance.now() - started);
 			if (!output.startsWith("error:") && tool?.changesInstructions) refresh = true;
 			if (!tool?.readsLog) this.options.memory.add("result", output);
-			this.send({ type: "conversation.item.create", item: { type: "function_call_output", call_id: call.call_id, output } });
+			const item: Record<string, unknown> = { type: "function_call_output", call_id: call.call_id, output };
+			if (tool?.outdates && !output.startsWith("error:")) {
+				this.outdate(tool.name);
+				item.id = `out_${++this.outputCount}`;
+				this.outputs.set(tool.name, { id: String(item.id), callId: String(call.call_id), after: call.id });
+			}
+			this.send({ type: "conversation.item.create", item });
 		}
 		// Saved or deleted notes take effect in this session, not only after the next renewal.
 		if (refresh) this.send({ type: "session.update", session: { type: "realtime", instructions: this.options.instructions() } });

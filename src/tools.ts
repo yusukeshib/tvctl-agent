@@ -211,6 +211,8 @@ export type Tool = {
 	changesInstructions?: boolean;
 	/** Looks things up in the log: neither the call nor its result is logged. */
 	readsLog?: boolean;
+	/** A new result makes the earlier one useless: that one leaves the conversation. */
+	outdates?: boolean;
 	/** Speaks its result aloud (quiet mode is otherwise silent). */
 	speaks?: boolean;
 };
@@ -299,6 +301,7 @@ function searchTool(run: TvctlRun, services: Service[]): Tool | undefined {
 	if (sorts.length > 0) properties.sort = choice(sorts, "The service's own order; only for services that list sorts.");
 	return {
 		name: "search_media",
+		outdates: true,
 		description: `Search a service for something to play; shows the results on the TV and returns them, numbered from 1 as on the screen, for play. Query with the title, artist or topic alone, without words like 最新, 今週 or 放送分; on TVer an episode number or year may follow the title (VIVANT 第11話). Write foreign titles in their own spelling (VIVANT, not ビバン). Episode numbers can run on over seasons: the first episode of a season is the oldest one of that season or year in the list, whatever its number. Results are in the service's order, not by date: for the latest, compare the published dates (a TVer show's episodes and a YouTube channel's newest videos come newest first; sort popular does not find new ones). If nothing fits, try another spelling or another service. Services:\n${lines.join("\n")}`,
 		parameters: object(properties, ["service", "query"]),
 		run: (a) => {
