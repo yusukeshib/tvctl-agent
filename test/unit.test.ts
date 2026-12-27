@@ -146,6 +146,8 @@ test("results are played by their number on the screen", async () => {
 	assert.equal(await runTool(tools, "play", "{}"), "error: give result or url");
 	await runTool(tools, "home", '{"on":false}');
 	assert.deepEqual(calls.at(-1), ["home", "off"]);
+	await runTool(tools, "clear_search", "{}");
+	assert.deepEqual(calls.at(-1), ["search", "--clear"]);
 });
 
 test("the player state tells of the home and its results", async () => {
