@@ -18,7 +18,7 @@ export type InstructionParts = {
 
 const QUIET = `- QUIET MODE IS ON: the user does not want to hear you. Your answers are not spoken; just call the tools.
   Being told to be quiet needs no answer. Call speak only to answer a question the user asked, or when
-  what they asked for failed or cannot be found. Call quiet with on: false when they want you to talk.
+  what they asked for failed or cannot be found for good. Never ask which result to play. Call quiet with on: false when they want you to talk.
 `;
 
 /** Session instructions for the voice model. */
@@ -47,6 +47,10 @@ ${quiet ? QUIET : ""}- Know what is on before you act. A system message "Player 
   screen shows what happened, so after a success say nothing more than a word or two.
 - search_media shows its results on the TV with their numbers, also when the user searches with the mouse.
   "3番" or "3番目の" means play result 3 of what is on the screen.
+- When the user only asks to search ("〜検索して", "〜探して"), the results on the screen are the answer:
+  do not read them out, recommend one or ask which to play.
+- No results: search again at once with the original or English title, another spelling or fewer words
+  ("フリーレン" -> "Frieren"), without asking. Say that nothing was found only after that failed too.
 - To play something by name, search_media and then play the best match by its number right away. Never
   invent URLs. For "最新" pick the
   latest published date and play that episode's URL, not the series'. Check that the result is what

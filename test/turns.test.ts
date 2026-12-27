@@ -7,7 +7,7 @@ import { buildInstructions } from "../src/instructions.ts";
 import { Memory } from "../src/memory.ts";
 import { Notes } from "../src/notes.ts";
 import { Quiet } from "../src/quiet.ts";
-import { heardPart, Realtime } from "../src/realtime.ts";
+import { heardPart, rateLimitWait, Realtime } from "../src/realtime.ts";
 import { createTools, playerState, runTool, type Tool } from "../src/tools.ts";
 import { judgeUtterance } from "../src/utterance.ts";
 
@@ -246,5 +246,98 @@ test("quiet mode: 黙って gets no answer, actions are silent, only speak is he
 	await tick();
 	assert.equal(creates().length, 5);
 	assert.equal(s.memoryLines().includes("止めたよ"), false);
+	s.rt.close();
+});
+
+const refusal = (wait: string) => ({ type: "failed", error: { type: "tokens", code: "rate_limit_exceeded", message: `Rate limit reached: Limit 200000. Please try again in ${wait}. Visit https://platform.openai.com` } });
+
+test("rateLimitWait reads the wait from the refusal", () => {
+	assert.equal(rateLimitWait(refusal("2.993s")), 3193);
+	assert.equal(rateLimitWait(refusal("450ms")), 650);
+	assert.equal(rateLimitWait(refusal("90s")), 20_000);
+	assert.equal(rateLimitWait({ error: { code: "rate_limit_exceeded" } }), 2200);
+	assert.equal(rateLimitWait({ error: { code: "server_error" } }), undefined);
+	assert.equal(rateLimitWait(undefined), undefined);
+});
+
+test("a turn refused by the rate limit is answered after the wait, together with turns of meanwhile", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const s = session(() => "x");
+	const creates = () => s.types().filter((x) => x === "response.create").length;
+	const refuse = () => s.handle({ type: "response.done", response: { id: "r", status: "failed", status_details: refusal("2s"), output: [] } });
+	s.handle(turn("u1", "1番再生して"));
+	await tick();
+	refuse();
+	s.handle(turn("u2", "1番")); // said again while waiting
+	await tick();
+	assert.equal(creates(), 1);
+	t.mock.timers.tick(2200);
+	await tick();
+	assert.equal(creates(), 2);
+	s.handle({ type: "response.done", response: { id: "r2", status: "completed", output: [] } });
+	await tick();
+	assert.equal(creates(), 2);
+
+	// Refused for good: it stops asking, and the next turn works.
+	s.handle(turn("u3", "止めて"));
+	await tick();
+	for (let i = 0; i < 6; i++) {
+		refuse();
+		t.mock.timers.tick(2200);
+		await tick();
+	}
+	assert.equal(creates(), 8);
+	s.handle(turn("u4", "止めて"));
+	await tick();
+	assert.equal(creates(), 9);
+
+	// The old session's retry does not reach a new one.
+	refuse();
+	s.newSession();
+	t.mock.timers.tick(2200);
+	await tick();
+	assert.equal(creates(), 9);
+	s.rt.close();
+});
+
+test("a sentence refused by the rate limit is still said", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const speak: Tool = { name: "speak", description: "", parameters: {}, speaks: true, run: async () => "VIVANTだよ" };
+	const s = session(() => "x", [speak], () => "", () => true);
+	s.handle(turn("u1", "これ何?"));
+	await tick();
+	s.handle({ type: "response.done", response: { id: "r1", status: "completed", output: [{ type: "function_call", name: "speak", call_id: "c1", arguments: "{}" }] } });
+	await tick(6);
+	s.sent.length = 0;
+	s.handle({ type: "response.done", response: { id: "r2", status: "failed", status_details: refusal("1s"), output: [] } });
+	t.mock.timers.tick(1200);
+	await tick();
+	assert.match((s.sent[0].response as { instructions: string }).instructions, /VIVANTだよ/);
+	s.rt.close();
+});
+
+test("a new search shortens the result of the one before in the conversation", async () => {
+	let n = 0;
+	const search: Tool = { name: "search_media", description: "", parameters: {}, outdates: true, run: async () => (++n === 2 ? Promise.reject(new Error("offline")) : `results ${n}`) };
+	const s = session(() => "x", [search]);
+	const run = async (i: number) => {
+		s.handle(turn(`u${i}`, "検索して"));
+		await tick();
+		s.handle({ type: "response.done", response: { id: `r${i}`, status: "completed", output: [{ type: "function_call", id: `call${i}`, name: "search_media", call_id: `c${i}`, arguments: "{}" }] } });
+		await tick(6);
+		s.handle({ type: "response.done", response: { id: `s${i}`, status: "completed", output: [] } });
+		await tick();
+	};
+	await run(1);
+	await run(2); // failed: the first results are still on the screen
+	assert.equal(s.types().includes("conversation.item.delete"), false);
+	s.sent.length = 0;
+	await run(3);
+	const from = s.types().indexOf("conversation.item.delete");
+	assert.deepEqual(s.sent.slice(from, from + 3), [
+		{ type: "conversation.item.delete", item_id: "out_1" },
+		{ type: "conversation.item.create", previous_item_id: "call1", item: { type: "function_call_output", call_id: "c1", output: "(outdated: replaced by a later call)" } },
+		{ type: "conversation.item.create", item: { type: "function_call_output", call_id: "c3", output: "results 3", id: "out_2" } },
+	]);
 	s.rt.close();
 });
