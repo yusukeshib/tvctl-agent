@@ -7,6 +7,7 @@ import { buildInstructions } from "../src/instructions.ts";
 import { Memory } from "../src/memory.ts";
 import { Notes } from "../src/notes.ts";
 import { heardPart, rateLimitWait, Realtime } from "../src/realtime.ts";
+import { cut } from "../src/text.ts";
 import { createTools, playerState, runTool, type Tool } from "../src/tools.ts";
 import { judgeUtterance } from "../src/utterance.ts";
 
@@ -68,7 +69,7 @@ function session(state: () => Promise<string> | string, tools: Tool[] = [], inst
 		{ audio() {}, end() {}, stop() {} },
 	);
 	const internal = rt as unknown as { ws: unknown; handle(e: Sent): void; startSession(): void };
-	internal.ws = { readyState: WebSocket.OPEN, send: (data: string) => sent.push(JSON.parse(data) as Sent), close() {} };
+	internal.ws = { readyState: WebSocket.OPEN, send: (data: string) => sent.push(JSON.parse(data) as Sent), close: () => sent.push({ type: "(closed)" }) };
 	const memoryLines = () =>
 		readFileSync(join(dir, "conversation.jsonl"), "utf8")
 			.trim()
@@ -338,5 +339,38 @@ test("a new search shortens the result of the one before in the conversation", a
 		{ type: "conversation.item.create", previous_item_id: "call1", item: { type: "function_call_output", call_id: "c1", output: "(outdated: replaced by a later call)" } },
 		{ type: "conversation.item.create", item: { type: "function_call_output", call_id: "c3", output: "results 3", id: "out_2" } },
 	]);
+	s.rt.close();
+});
+
+test("cut never leaves half a character", () => {
+	assert.equal(cut("ab🍎", 3), "ab");
+	assert.equal(cut("ab🍎", 4), "ab🍎");
+	assert.equal(cut("ab🍎c", 4), "ab🍎");
+	const dir = mkdtempSync(join(tmpdir(), "cut-"));
+	const memory = new Memory(join(dir, "log.jsonl"));
+	memory.add("user", `${"a".repeat(999)}🍎`);
+	assert.equal(memory.entries()[0].text, "a".repeat(999));
+});
+
+test("a broken character in an old log does not reach the API", () => {
+	const s = session(() => "", [], () => "NYC VLOG \ud83c… 🍎");
+	const rt = s.rt as unknown as { send(e: Sent): void; sessionUpdate(): Sent };
+	rt.send(rt.sessionUpdate());
+	s.rt.close();
+	assert.equal((s.sent[0].session as { instructions: string }).instructions, "NYC VLOG \ufffd… 🍎");
+});
+
+test("no audio goes to a session without our settings, and one that refused them is closed", () => {
+	const s = session(() => "");
+	s.newSession();
+	s.rt.appendAudio("AAAA");
+	assert.deepEqual(s.types(), []);
+	s.handle({ type: "error", error: { type: "invalid_request_error", code: "invalid_json" } });
+	assert.deepEqual(s.types(), ["(closed)"]);
+	s.newSession();
+	s.handle({ type: "session.updated" });
+	s.rt.appendAudio("AAAA");
+	s.handle({ type: "error", error: { code: "other" } });
+	assert.deepEqual(s.types(), ["(closed)", "input_audio_buffer.append"]);
 	s.rt.close();
 });

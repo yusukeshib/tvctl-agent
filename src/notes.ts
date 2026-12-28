@@ -2,6 +2,7 @@
 // Unlike the conversation log, notes never scroll out: every session's instructions include all of them.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { cut } from "./text.ts";
 
 export class Notes {
 	private readonly path: string;
@@ -27,7 +28,7 @@ export class Notes {
 	}
 
 	add(note: string): string[] {
-		const value = note.replace(/\s+/g, " ").trim().slice(0, 300);
+		const value = cut(note.replace(/\s+/g, " ").trim(), 300);
 		const notes = this.list();
 		if (value !== "" && !notes.includes(value)) notes.push(value);
 		this.save(notes);

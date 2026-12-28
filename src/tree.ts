@@ -7,6 +7,7 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { log } from "./log.ts";
 import { type Entry, type Memory, oneLine, stamp } from "./memory.ts";
 import { openaiKey } from "./openai.ts";
+import { wireJson } from "./text.ts";
 
 type NodeRef = readonly [l: number, i: number];
 /** Summarizes two adjacent lines into one. */
@@ -200,7 +201,7 @@ export function openaiSummarize(model: string): Summarize {
 		const response = await fetch("https://api.openai.com/v1/responses", {
 			method: "POST",
 			headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
-			body: JSON.stringify({ model, reasoning: { effort: "low" }, instructions: PROMPT, input: `<part>\n${a}\n</part>\n<part>\n${b}\n</part>` }),
+			body: wireJson({ model, reasoning: { effort: "low" }, instructions: PROMPT, input: `<part>\n${a}\n</part>\n<part>\n${b}\n</part>` }),
 			signal: AbortSignal.timeout(60_000),
 		});
 		const body = (await response.json()) as { output?: { type: string; content?: { text?: string }[] }[]; error?: { message?: string } };

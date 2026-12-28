@@ -1,6 +1,7 @@
 // web_search: OpenAI's hosted web search (Responses API), answered in a few lines with source URLs.
 import { log } from "./log.ts";
 import { openaiKey } from "./openai.ts";
+import { wireJson } from "./text.ts";
 
 type ResponsesOutput = { output?: { type: string; content?: { type: string; text?: string }[] }[]; error?: { message?: string } };
 
@@ -11,7 +12,7 @@ export async function webSearch(query: string, model: string): Promise<string> {
 	const response = await fetch("https://api.openai.com/v1/responses", {
 		method: "POST",
 		headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
-		body: JSON.stringify({
+		body: wireJson({
 			model,
 			tools: [{ type: "web_search" }],
 			reasoning: { effort: "low" },

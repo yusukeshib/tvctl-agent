@@ -5,6 +5,7 @@ import { log } from "./log.ts";
 import { clip, type Memory } from "./memory.ts";
 import { formatNotes, type Notes } from "./notes.ts";
 import { type Plays, reopen } from "./plays.ts";
+import { cut } from "./text.ts";
 import type { Tree } from "./tree.ts";
 import { webSearch } from "./web.ts";
 
@@ -46,10 +47,10 @@ export function condense(output: string, options: { position?: boolean } = {}): 
 	try {
 		data = JSON.parse(output) as Json;
 	} catch {
-		return output.trim().slice(0, 400);
+		return cut(output.trim(), 400);
 	}
 	const top = obj_(data);
-	if (top === undefined) return brief(data).slice(0, 400);
+	if (top === undefined) return cut(brief(data), 400);
 	const parts: string[] = [];
 	const player = obj_(top.player);
 	if (player !== undefined) {
@@ -76,8 +77,8 @@ export function condense(output: string, options: { position?: boolean } = {}): 
 	if (window !== undefined && window.fullscreen === true) parts.push("fullscreen");
 	if (top.warning !== undefined) parts.push(`warning: ${brief(top.warning)}`);
 	if (top.pending !== undefined) parts.push(`pending: ${brief(top.pending)}`);
-	if (parts.length === 0) return top.home === true ? "the home is shown" : brief(top).slice(0, 400);
-	return parts.join("; ").slice(0, 480);
+	if (parts.length === 0) return top.home === true ? "the home is shown" : cut(brief(top), 400);
+	return cut(parts.join("; "), 480);
 }
 
 type Result = Record<string, Json>;
@@ -121,13 +122,13 @@ function condenseHome(output: string, titles: number): string {
 	const top = obj_(JSON.parse(output) as Json);
 	const parts: string[] = [];
 	if (top?.home === true) parts.push(obj_(top.player) ? "the home covers the video, which plays on" : "nothing is playing, the home is shown");
-	if (typeof top?.open_error === "string") parts.push(`the last open failed: ${top.open_error.slice(0, 200)}`);
+	if (typeof top?.open_error === "string") parts.push(`the last open failed: ${cut(top.open_error, 200)}`);
 	// Behind the player the results are not on the screen.
 	const shown = top?.home === true ? parseShown(output) : undefined;
 	if (shown) {
 		const what = `search "${shown.query}" on ${shown.service}`;
 		if (shown.searching) parts.push(`${what} is running`);
-		else if (shown.error !== undefined) parts.push(`${what} failed: ${shown.error.slice(0, 200)}`);
+		else if (shown.error !== undefined) parts.push(`${what} failed: ${cut(shown.error, 200)}`);
 		else {
 			const list = shown.results.slice(0, titles).map((r, i) => `${i + 1}. ${clip(brief(r.title), 40)}`);
 			const rest = shown.results.length > titles ? ` ... ${shown.results.length}` : "";
@@ -193,7 +194,7 @@ async function call(run: TvctlRun, args: string[], format: (stdout: string) => s
 		result = await run(args);
 	}
 	log("tvctl", `${args.join(" ")} -> ${result.ok ? "ok" : "error"} ${(performance.now() - started).toFixed(0)} ms`);
-	if (!result.ok) throw new Error(result.stderr.replace(/^error:\s*/, "").trim().slice(0, 400));
+	if (!result.ok) throw new Error(cut(result.stderr.replace(/^error:\s*/, "").trim(), 400));
 	return format(result.stdout);
 }
 
@@ -270,7 +271,7 @@ export function parseServices(output: string): Service[] {
 /** Asks tvctl which services it can search (no server needed). */
 export async function loadServices(run: TvctlRun): Promise<Service[]> {
 	const result = await run(["plugins"]);
-	if (!result.ok) throw new Error(`tvctl plugins: ${result.stderr.trim().slice(0, 200)}`);
+	if (!result.ok) throw new Error(`tvctl plugins: ${cut(result.stderr.trim(), 200)}`);
 	return parseServices(result.stdout);
 }
 
@@ -525,7 +526,7 @@ export function createTools(run: TvctlRun, webModel: string, services: Service[]
 /** What the player shows, without the position (which changes every second), for the model's context. */
 export async function playerState(run: TvctlRun): Promise<string> {
 	const result = await run(["status"]);
-	if (!result.ok) return result.stderr.replace(/^error:\s*/, "").trim().slice(0, 200) || "unknown";
+	if (!result.ok) return cut(result.stderr.replace(/^error:\s*/, "").trim(), 200) || "unknown";
 	return condenseStatus(result.stdout, { position: false });
 }
 
