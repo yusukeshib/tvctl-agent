@@ -2,6 +2,7 @@
 // run, interruption and session, and the full trace (trace.ts). It only observes; it never changes what
 // is sent or played.
 import { log as defaultLog } from "./log.ts";
+import { cut } from "./text.ts";
 import { AudioRing, type Trace } from "./trace.ts";
 
 type Event = { type: string; [key: string]: unknown };
@@ -25,7 +26,7 @@ const skipped = new Set([
 	"conversation.item.input_audio_transcription.delta",
 ]);
 
-const clip = (text: string, n: number) => (text.length > n ? `${text.slice(0, n)}…` : text);
+const clip = (text: string, n: number) => (text.length > n ? `${cut(text, n)}…` : text);
 const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
 
 function itemText(item: Record<string, unknown>): string {

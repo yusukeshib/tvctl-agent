@@ -1,6 +1,7 @@
 // What was watched and where each item was left, as tvctl keeps it (`tvctl recent`), also of what the
 // user played with the mouse; so "さっきのに戻して" is one call.
 import { stamp } from "./memory.ts";
+import { cut } from "./text.ts";
 import type { TvctlRun } from "./tools.ts";
 
 /** An item of `tvctl recent`; times in Unix seconds, `start` where to go on (none: from the beginning). */
@@ -35,7 +36,7 @@ export class Plays {
 
 	async refresh(): Promise<void> {
 		const result = await this.run(["recent"]);
-		if (!result.ok) throw new Error(result.stderr.replace(/^error:\s*/, "").trim().slice(0, 200));
+		if (!result.ok) throw new Error(cut(result.stderr.replace(/^error:\s*/, "").trim(), 200));
 		this.items = (JSON.parse(result.stdout) as { recent: Play[] }).recent;
 	}
 

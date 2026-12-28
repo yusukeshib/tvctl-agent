@@ -5,6 +5,7 @@
 import { Diagnostics } from "./diagnostics.ts";
 import type { Memory } from "./memory.ts";
 import { openaiKey } from "./openai.ts";
+import { cut, wireJson } from "./text.ts";
 import { runTool, type Tool } from "./tools.ts";
 import { judgeUtterance } from "./utterance.ts";
 
@@ -75,6 +76,10 @@ export class Realtime {
 	private openedAt = 0;
 	private lastActivity = 0;
 	private closing = false;
+	/** The server took our settings. Without them it is a bare model: no tools, and it answers every sound aloud. */
+	private configured = false;
+	/** Sessions in a row whose settings were refused. */
+	private misconfigured = 0;
 	private phase: Phase = "idle";
 	private pending = false;
 	/** The running response is not spoken, and its text is no part of the conversation log. */
@@ -139,7 +144,7 @@ export class Realtime {
 				this.speaker?.stop();
 				this.diag.closed(e.code, e.reason, !this.closing);
 				if (this.closing) return;
-				this.reconnect(1000);
+				this.reconnect(Math.min(1000 * 2 ** this.misconfigured, 30_000));
 			};
 		});
 	}
@@ -147,6 +152,7 @@ export class Realtime {
 	/** A new conversation: nothing of the old one's scheduling carries over. */
 	private startSession(): void {
 		this.session++;
+		this.configured = false;
 		this.phase = "idle";
 		this.pending = false;
 		this.silent = false;
@@ -173,9 +179,9 @@ export class Realtime {
 		this.ws?.close();
 	}
 
-	/** Microphone audio, PCM16 24 kHz mono, base64. Dropped while disconnected. */
+	/** Microphone audio, PCM16 24 kHz mono, base64. Dropped while disconnected or before the settings are taken. */
 	appendAudio(pcm: string): void {
-		if (this.ws?.readyState !== WebSocket.OPEN) return;
+		if (this.ws?.readyState !== WebSocket.OPEN || !this.configured) return;
 		this.diag.inputAudio(pcm);
 		this.send({ type: "input_audio_buffer.append", audio: pcm });
 	}
@@ -304,7 +310,7 @@ export class Realtime {
 	private send(event: Event): void {
 		if (this.ws === undefined) return;
 		this.diag.client(event);
-		this.ws.send(JSON.stringify(event));
+		this.ws.send(wireJson(event));
 	}
 
 	private sessionUpdate(): Event {
@@ -339,6 +345,10 @@ export class Realtime {
 	private handle(event: Event): void {
 		this.diag.server(event);
 		switch (event.type) {
+			case "session.updated":
+				this.configured = true;
+				this.misconfigured = 0;
+				break;
 			case "input_audio_buffer.speech_started":
 				this.lastActivity = Date.now();
 				// The user talks over the answer: stop at once (the server cancels the response).
@@ -406,6 +416,12 @@ export class Realtime {
 				break;
 			}
 			case "error":
+				if (!this.configured) {
+					this.misconfigured++;
+					this.diag.note("session", `#${this.session} settings refused; closing it`);
+					this.ws?.close();
+					break;
+				}
 				// A rejected response.create never gets a response.done.
 				if (this.phase === "responding" && String((event.error as { code?: string } | undefined)?.code ?? "").includes("response")) this.idle();
 				break;
@@ -457,6 +473,6 @@ export class Realtime {
 export function heardPart(text: string, ratio: number): string {
 	const value = text.trim();
 	if (ratio >= 0.98) return value;
-	const kept = value.slice(0, Math.ceil(value.length * Math.max(0, ratio))).trim();
+	const kept = cut(value, Math.ceil(value.length * Math.max(0, ratio))).trim();
 	return kept === "" ? "" : `${kept}…（ここで遮られた）`;
 }

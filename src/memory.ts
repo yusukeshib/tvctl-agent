@@ -4,6 +4,7 @@
 // messages are reached through their summaries (tree.ts) and search.
 import { appendFileSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { dirname } from "node:path";
+import { cut } from "./text.ts";
 
 export type Role = "user" | "assistant" | "tool" | "result";
 export type Entry = { date: string; role: Role; text: string };
@@ -22,7 +23,7 @@ export function stamp(iso: string): string {
 }
 
 export const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
-export const clip = (text: string, chars: number): string => (text.length > chars ? `${text.slice(0, chars)}…` : text);
+export const clip = (text: string, chars: number): string => (text.length > chars ? `${cut(text, chars)}…` : text);
 
 /** The log's lines as entries; an unreadable line keeps its place (ids are line numbers) with no text. */
 export function parseLog(text: string): Entry[] {
@@ -79,7 +80,7 @@ export class Memory {
 	add(role: Role, text: string): void {
 		const value = text.trim();
 		if (value === "") return;
-		const entry: Entry = { date: new Date().toISOString(), role, text: value.slice(0, MAX_TEXT[role]) };
+		const entry: Entry = { date: new Date().toISOString(), role, text: cut(value, MAX_TEXT[role]) };
 		appendFileSync(this.path, `${JSON.stringify(entry)}\n`);
 	}
 
