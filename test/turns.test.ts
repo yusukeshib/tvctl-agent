@@ -1,15 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { buildInstructions } from "../src/instructions.ts";
-import { Memory } from "../src/memory.ts";
 import { Notes } from "../src/notes.ts";
-import { heardPart, rateLimitWait, Realtime } from "../src/realtime.ts";
+import { rateLimitWait, Realtime } from "../src/realtime.ts";
 import { cut } from "../src/text.ts";
-import { createTools, playerState, runTool, type Tool } from "../src/tools.ts";
-import { judgeUtterance } from "../src/utterance.ts";
+import { completed, createTools, isWatching, playerState, runTool, type Tool } from "../src/tools.ts";
+import { isRequest, judgeUtterance } from "../src/utterance.ts";
 
 test("judgeUtterance drops noise and fillers, keeps requests", () => {
 	for (const noise of ["안녕하세요.", "Başlı.", "beginner", "ええ。", "お。", "うん", "  ", "Agrađe."]) {
@@ -19,12 +18,6 @@ test("judgeUtterance drops noise and fillers, keeps requests", () => {
 		assert.equal(judgeUtterance(request, "ja").answer, true, request);
 	}
 	assert.equal(judgeUtterance("beginner", "en").answer, true);
-});
-
-test("heardPart keeps what was heard of an interrupted answer", () => {
-	assert.equal(heardPart("止めたよ。", 1), "止めたよ。");
-	assert.equal(heardPart("あいうえおかきくけこ", 0.3), "あいう…（ここで遮られた）");
-	assert.equal(heardPart("あいうえお", 0), "");
 });
 
 test("notes are kept, numbered, deduplicated and removable", async () => {
@@ -49,9 +42,7 @@ test("playerState leaves out the position", async () => {
 type Sent = Record<string, unknown>;
 
 /** A Realtime session on a fake socket: returns what it sent. */
-function session(state: () => Promise<string> | string, tools: Tool[] = [], instructions = () => "") {
-	const dir = mkdtempSync(join(tmpdir(), "rt-"));
-	const memory = new Memory(join(dir, "conversation.jsonl"));
+function session(state: () => Promise<string> | string, tools: Tool[] = [], instructions = () => "", watching?: () => Promise<boolean>) {
 	const sent: Sent[] = [];
 	const rt = new Realtime(
 		{
@@ -63,20 +54,16 @@ function session(state: () => Promise<string> | string, tools: Tool[] = [], inst
 			language: "ja",
 			instructions,
 			tools,
-			memory,
+			maxConversationTokens: 9000,
+			watching,
 			playerState: async () => state(),
 		},
 		{ audio() {}, end() {}, stop() {} },
 	);
 	const internal = rt as unknown as { ws: unknown; handle(e: Sent): void; startSession(): void };
 	internal.ws = { readyState: WebSocket.OPEN, send: (data: string) => sent.push(JSON.parse(data) as Sent), close: () => sent.push({ type: "(closed)" }) };
-	const memoryLines = () =>
-		readFileSync(join(dir, "conversation.jsonl"), "utf8")
-			.trim()
-			.split("\n")
-			.map((l) => (JSON.parse(l) as { role: string; text: string }).text);
 	const types = () => sent.map((e) => String(e.type));
-	return { rt, sent, types, handle: (e: Sent) => internal.handle(e), newSession: () => internal.startSession(), memoryLines };
+	return { rt, sent, types, handle: (e: Sent) => internal.handle(e), newSession: () => internal.startSession() };
 }
 
 const tick = async (n = 3) => {
@@ -123,7 +110,6 @@ test("a meant turn gets the player state (when changed) and one response; turns 
 	s.handle(turn("u5", "何か流して"));
 	await tick();
 	assert.deepEqual(s.types(), ["conversation.item.create", "response.create"]);
-	assert.deepEqual(s.memoryLines(), ["次の曲。", "やっぱり止めて", "音量下げて", "もうちょっと", "何か流して"]);
 	s.rt.close();
 });
 
@@ -151,25 +137,11 @@ test("tool results continue through a fresh player state, refresh changed instru
 	await tick(6);
 	assert.deepEqual(s.types(), ["conversation.item.create", "session.update", "conversation.item.create", "response.create"]);
 	assert.equal((s.sent[1].session as { instructions: string }).instructions, "notes: 1. 返事は最小限");
-	// What the tool answered is in the log, not only that it was called.
-	assert.deepEqual(s.memoryLines(), ["返事は最小限にして", "remember {}", "あと字幕も", "1. 返事は最小限"]);
 	assert.equal((s.sent[2].item as { content: { text: string }[] }).content[0].text, "Player now: playing");
 	s.handle({ type: "response.done", response: { id: "r2", status: "completed", output: [] } });
 	await tick();
 	assert.equal(s.types().filter((t) => t === "response.create").length, 1);
 	s.rt.close();
-});
-
-test("look-ups in the log are not logged", async () => {
-	const tool: Tool = { name: "search_history", description: "", parameters: {}, readsLog: true, run: async () => "old" };
-	const s = session(() => "x", [tool]);
-	s.handle(turn("u1", "前に何見た?"));
-	await tick();
-	s.handle({ type: "response.done", response: { id: "r1", status: "completed", output: [{ type: "function_call", name: "search_history", call_id: "c1", arguments: "{}" }] } });
-	await tick(6);
-	const lines = s.memoryLines();
-	s.rt.close();
-	assert.deepEqual(lines, ["前に何見た?"]);
 });
 
 test("a new session starts idle even if the old one dropped mid-response", async () => {
@@ -181,23 +153,6 @@ test("a new session starts idle even if the old one dropped mid-response", async
 	s.handle(turn("u2", "止めて"));
 	await tick();
 	assert.deepEqual(s.types(), ["conversation.item.create", "response.create"]);
-	s.rt.close();
-});
-
-test("an interrupted answer is remembered only as far as it was heard, counting audio that arrived later", async () => {
-	const s = session(() => "x");
-	const half = Buffer.alloc(24_000).toString("base64"); // 0.5 s
-	s.handle({ type: "response.output_audio.delta", item_id: "a1", content_index: 0, delta: half });
-	s.rt.stopped("a1", 300);
-	// Not played, but it makes the answer 1 s long.
-	s.handle({ type: "response.output_audio.delta", item_id: "a1", content_index: 0, delta: half });
-	s.handle({ type: "response.output_audio_transcript.done", item_id: "a1", transcript: "あいうえおかきくけこ" });
-	s.handle({ type: "response.done", response: { id: "r1", status: "cancelled", output: [{ type: "message", id: "a1" }] } });
-	s.handle({ type: "response.output_audio.delta", item_id: "a2", content_index: 0, delta: half });
-	s.handle({ type: "response.output_audio.done", item_id: "a2" });
-	s.rt.spoken("a2");
-	s.handle({ type: "response.output_audio_transcript.done", item_id: "a2", transcript: "止めたよ。" });
-	assert.deepEqual(s.memoryLines(), ["あいう…（ここで遮られた）", "止めたよ。"]);
 	s.rt.close();
 });
 
@@ -231,9 +186,8 @@ test("answers and actions are silent, only speak is heard", async () => {
 	await tick();
 	done("r2", "playback", '{"action":"pause"}');
 	await tick(6);
-	assert.deepEqual(creates().slice(1), [text, text]);
-	s.handle({ type: "response.output_text.done", item_id: "a1", text: "止めたよ" });
-	done("r3");
+	// Paused: nothing is left to say, so nothing more is asked for.
+	assert.deepEqual(creates().slice(1), [text]);
 	s.handle(turn("u3", "これ何?"));
 	await tick();
 	done("r4", "speak", '{"text":"VIVANTだよ"}');
@@ -243,9 +197,7 @@ test("answers and actions are silent, only speak is heard", async () => {
 	assert.equal(spoken.tool_choice, "none");
 	done("r5");
 	await tick();
-	assert.equal(creates().length, 5);
-	assert.equal(s.memoryLines().includes("止めたよ"), false);
-	assert.equal(s.memoryLines().includes("了解"), false);
+	assert.equal(creates().length, 4);
 	s.rt.close();
 });
 
@@ -346,13 +298,9 @@ test("cut never leaves half a character", () => {
 	assert.equal(cut("ab🍎", 3), "ab");
 	assert.equal(cut("ab🍎", 4), "ab🍎");
 	assert.equal(cut("ab🍎c", 4), "ab🍎");
-	const dir = mkdtempSync(join(tmpdir(), "cut-"));
-	const memory = new Memory(join(dir, "log.jsonl"));
-	memory.add("user", `${"a".repeat(999)}🍎`);
-	assert.equal(memory.entries()[0].text, "a".repeat(999));
 });
 
-test("a broken character in an old log does not reach the API", () => {
+test("a broken character does not reach the API", () => {
 	const s = session(() => "", [], () => "NYC VLOG \ud83c… 🍎");
 	const rt = s.rt as unknown as { send(e: Sent): void; sessionUpdate(): Sent };
 	rt.send(rt.sessionUpdate());
@@ -372,5 +320,92 @@ test("no audio goes to a session without our settings, and one that refused them
 	s.rt.appendAudio("AAAA");
 	s.handle({ type: "error", error: { code: "other" } });
 	assert.deepEqual(s.types(), ["(closed)", "input_audio_buffer.append"]);
+	s.rt.close();
+});
+
+test("isRequest tells what is said to the TV from what is said near it", () => {
+	for (const request of ["次の曲。", "止めて。", "八番", "3", "相席食堂にして。", "これ何?", "YouTubeでニュース", "あと3分伸ばして。", "うるさい。", "違う、マセマティクスのマス。"]) {
+		assert.equal(isRequest(request, "ja"), true, request);
+	}
+	for (const other of ["ね。", "はい。", "でもそれは", "気になる。", "ボールで決まってますがな。", "これがいくらしたかに関しては、", "Where do you put the knife?"]) {
+		assert.equal(isRequest(other, "ja"), false, other);
+	}
+	assert.equal(isRequest("ne", "en"), true);
+});
+
+test("while something plays, only a request and what follows it are answered", async (t) => {
+	t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+	let watching = true;
+	const s = session(() => "x", [], () => "", async () => watching);
+	const creates = () => s.types().filter((x) => x === "response.create").length;
+	const say = async (id: string, text: string) => {
+		s.handle(turn(id, text));
+		await tick();
+		s.handle({ type: "response.done", response: { id, status: "completed", output: [] } });
+		await tick();
+	};
+	await say("u1", "気になる。");
+	assert.deepEqual(s.sent, [{ type: "conversation.item.delete", item_id: "u1" }]);
+	await say("u2", "検索して");
+	assert.equal(creates(), 1);
+	t.mock.timers.tick(15_000);
+	await say("u3", "たそがれモードやで。");
+	assert.equal(creates(), 2);
+	// What followed did not extend the time.
+	t.mock.timers.tick(10_000);
+	await say("u4", "気になる。");
+	assert.equal(creates(), 2);
+	watching = false;
+	await say("u5", "気になる。");
+	assert.equal(creates(), 3);
+	s.rt.close();
+});
+
+test("a turn judged after its session ended does not reach the next one", async () => {
+	const s = session(() => "x", [], () => "", async () => true);
+	s.handle(turn("u1", "気になる。"));
+	s.newSession();
+	await tick();
+	assert.deepEqual(s.sent, []);
+	s.rt.close();
+});
+
+test("isWatching: a video plays in view", async () => {
+	const at = (v: unknown, ok = true) => isWatching(async () => ({ ok, stdout: JSON.stringify(v), stderr: "" }));
+	assert.equal(await at({ home: false, player: { state: "playing" } }), true);
+	assert.equal(await at({ home: true, player: { state: "playing" } }), false);
+	assert.equal(await at({ home: false, player: { state: "paused" } }), false);
+	assert.equal(await at({ home: true, player: null }), false);
+	assert.equal(await at({}, false), false);
+});
+
+test("a call completes its request only when nothing is left to tell", () => {
+	const tools = createTools(async () => ({ ok: true, stdout: "{}", stderr: "" }), "m", []);
+	const is = (name: string, args = "{}", output = "ok") => completed(tools.find((x) => x.name === name), args, output);
+	assert.equal(is("play", '{"url":"u"}', 'tver: "x"; playing'), true);
+	assert.equal(is("playback", '{"action":"pause"}'), true);
+	assert.equal(is("playback", '{"action":"next"}'), false);
+	assert.equal(is("volume", '{"level":30}', "error: no player is open"), false);
+	assert.equal(is("play", '{"url":"u"}', 'tver: "x"; paused; pending: loading'), false);
+	assert.equal(is("play", '{"url":"u"}', "warning: not signed in"), false);
+	for (const name of ["subtitles", "audio_track", "status", "web_search", "speak"]) assert.equal(is(name), false, name);
+});
+
+test("a turn that arrives while a completing tool runs is still answered", async () => {
+	const pause: Tool = { name: "playback", description: "", parameters: {}, completes: () => true, run: async () => "paused" };
+	const s = session(() => "x", [pause]);
+	s.handle(turn("u1", "止めて"));
+	await tick();
+	s.handle({ type: "response.done", response: { id: "r1", status: "completed", output: [{ type: "function_call", name: "playback", call_id: "c1", arguments: "{}" }] } });
+	s.handle(turn("u2", "字幕つけて"));
+	await tick(6);
+	assert.equal(s.types().filter((x) => x === "response.create").length, 2);
+	s.rt.close();
+});
+
+test("the server is told to keep the conversation short", () => {
+	const s = session(() => "");
+	const { session: settings } = (s.rt as unknown as { sessionUpdate(): { session: Sent } }).sessionUpdate();
+	assert.deepEqual(settings.truncation, { type: "retention_ratio", retention_ratio: 0.5, token_limits: { post_instructions: 9000 } });
 	s.rt.close();
 });

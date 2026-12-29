@@ -1,13 +1,14 @@
 // One OpenAI Realtime conversation (speech to speech): the model hears the microphone, the server detects
 // when the user has finished (semantic VAD), we decide from the transcript whether the turn is meant for
 // the agent, and the model answers with its voice, calls our tools, and stops when interrupted.
-// Sessions last at most 60 minutes; we reconnect and start the new one with the recent conversation.
+// Sessions last at most 60 minutes; we reconnect and start with an empty conversation.
+// Every response is given (and billed for) the whole conversation, so it is kept short and none is asked
+// for without need.
 import { Diagnostics } from "./diagnostics.ts";
-import type { Memory } from "./memory.ts";
 import { openaiKey } from "./openai.ts";
-import { cut, wireJson } from "./text.ts";
-import { runTool, type Tool } from "./tools.ts";
-import { judgeUtterance } from "./utterance.ts";
+import { wireJson } from "./text.ts";
+import { completed, runTool, type Tool } from "./tools.ts";
+import { isRequest, judgeUtterance } from "./utterance.ts";
 
 type Event = { type: string; [key: string]: unknown };
 type OutputItem = { type: string; id?: string; name?: string; call_id?: string; arguments?: string };
@@ -28,24 +29,24 @@ export type RealtimeOptions = {
 	noiseReduction: string;
 	transcribeModel: string;
 	language: string;
-	/** Session instructions, built when a session starts or the notes change (they include the recent conversation). */
+	/** Most tokens of conversation a response is given; past it the server drops the oldest half. */
+	maxConversationTokens: number;
+	/** Session instructions, built when a session starts or the notes change. */
 	instructions: () => string;
 	tools: Tool[];
-	memory: Memory;
 	/** Text only (tests): no audio in or out. */
 	text?: boolean;
 	/** The logs (readable lines and the trace). */
 	diagnostics?: Diagnostics;
 	/** What the player shows now (one line), told to the model before it answers a turn when it changed. */
 	playerState?: () => Promise<string>;
-	/** A response is complete: a moment for background work on the memory. */
+	/** Whether something plays that the microphone may hear: only turns that sound like requests are answered then. */
+	watching?: () => Promise<boolean>;
+	/** A request is dealt with: a moment for background work. */
 	onAnswered?: () => void;
 	/** The user said something meant for the agent. */
 	onHeard?: (text: string) => void;
 };
-
-/** An assistant answer on its way to memory: written once its text and how much of it was heard are known. */
-type Answer = { text?: string; bytes: number; audioDone: boolean; playedMs?: number; spoken?: boolean };
 
 /**
  * Responses are scheduled one at a time: `phase` is idle, preparing (looking up the player state),
@@ -53,6 +54,9 @@ type Answer = { text?: string; bytes: number; audioDone: boolean; playedMs?: num
  * A user turn that arrives while not idle sets `pending` and is answered when the phase returns to idle.
  */
 type Phase = "idle" | "preparing" | "responding" | "tools" | "waiting";
+
+/** After a request (or a question of the agent), what follows is taken as meant for the agent this long. */
+const FOLLOW_UP_MS = 20_000;
 
 /** How often a response refused by the rate limit is asked for again. */
 const RETRIES = 5;
@@ -82,8 +86,6 @@ export class Realtime {
 	private misconfigured = 0;
 	private phase: Phase = "idle";
 	private pending = false;
-	/** The running response is not spoken, and its text is no part of the conversation log. */
-	private silent = false;
 	/** What the next response says aloud (the `speak` tool). */
 	private speech: string | undefined;
 	/** What the running response says aloud, kept for a retry. */
@@ -98,7 +100,8 @@ export class Realtime {
 	private playing: { itemId: string; contentIndex: number } | undefined;
 	/** The player state last told to the model this session. */
 	private toldState = "";
-	private answers = new Map<string, Answer>();
+	/** When the user last asked for something, or the agent asked them. */
+	private askedAt = Number.NEGATIVE_INFINITY;
 	private readonly timer: NodeJS.Timeout;
 	/** Text mode: resolves when a response finishes without tool calls. */
 	private onIdle: (() => void) | undefined;
@@ -155,13 +158,11 @@ export class Realtime {
 		this.configured = false;
 		this.phase = "idle";
 		this.pending = false;
-		this.silent = false;
 		this.speech = undefined;
 		this.speaking = undefined;
 		this.refused = 0;
 		this.outputs = new Map();
 		this.toldState = "";
-		this.answers = new Map();
 	}
 
 	private reconnect(delayMs: number): void {
@@ -190,9 +191,6 @@ export class Realtime {
 	stopped(itemId: string, playedMs: number): void {
 		this.cut.add(itemId);
 		this.diag.interrupted(itemId, playedMs);
-		const answer = this.answer(itemId);
-		if (answer.playedMs === undefined && !answer.spoken) answer.playedMs = playedMs;
-		this.remember(itemId);
 		if (this.playing?.itemId !== itemId) return;
 		const contentIndex = this.playing.contentIndex;
 		this.playing = undefined;
@@ -201,9 +199,6 @@ export class Realtime {
 
 	/** The speaker finished the item: nothing left to interrupt. */
 	spoken(itemId: string): void {
-		const answer = this.answer(itemId);
-		if (answer.playedMs === undefined) answer.spoken = true;
-		this.remember(itemId);
 		if (this.playing?.itemId === itemId) this.playing = undefined;
 	}
 
@@ -211,32 +206,10 @@ export class Realtime {
 	say(text: string): Promise<void> {
 		return new Promise((resolve) => {
 			this.onIdle = resolve;
-			this.options.memory.add("user", text);
 			this.options.onHeard?.(text);
 			this.send({ type: "conversation.item.create", item: { type: "message", role: "user", content: [{ type: "input_text", text }] } });
 			this.request();
 		});
-	}
-
-	private answer(itemId: string): Answer {
-		let answer = this.answers.get(itemId);
-		if (answer === undefined) {
-			answer = { bytes: 0, audioDone: false };
-			this.answers.set(itemId, answer);
-		}
-		return answer;
-	}
-
-	/** Writes an answer to memory as far as it was heard, once its text, full length and outcome are known. */
-	private remember(itemId: string): void {
-		const a = this.answers.get(itemId);
-		if (a === undefined || a.text === undefined) return;
-		let ratio: number;
-		if (this.options.text || this.speaker === undefined || a.spoken) ratio = 1;
-		else if (a.playedMs !== undefined && a.audioDone) ratio = a.bytes > 0 ? Math.min(1, a.playedMs / (a.bytes / 48)) : 0;
-		else return;
-		this.answers.delete(itemId);
-		this.options.memory.add("assistant", heardPart(a.text, ratio));
 	}
 
 	/** Answers the latest turn now, or as soon as the current response or tool run finishes. */
@@ -267,10 +240,9 @@ export class Realtime {
 		// Every turn received until now is in the conversation this response answers (one that only speaks a
 		// given sentence answers none).
 		if (speech === undefined) this.pending = false;
-		this.silent = speech === undefined && !this.options.text;
 		if (speech !== undefined) {
 			this.send({ type: "response.create", response: { tool_choice: "none", instructions: `Say exactly this in Japanese and nothing else: ${speech}` } });
-		} else if (this.silent) this.send({ type: "response.create", response: { output_modalities: ["text"] } });
+		} else if (!this.options.text) this.send({ type: "response.create", response: { output_modalities: ["text"] } });
 		else this.send({ type: "response.create" });
 	}
 
@@ -322,6 +294,8 @@ export class Realtime {
 			instructions: o.instructions(),
 			tools,
 			tool_choice: "auto",
+			// Half at once, not a little every time: what stays the same is cached.
+			truncation: { type: "retention_ratio", retention_ratio: 0.5, token_limits: { post_instructions: o.maxConversationTokens } },
 		};
 		if (o.text) {
 			session.output_modalities = ["text"];
@@ -357,25 +331,11 @@ export class Realtime {
 			case "input_audio_buffer.speech_stopped":
 				this.lastActivity = Date.now();
 				break;
-			case "conversation.item.input_audio_transcription.completed": {
-				const text = String(event.transcript ?? "");
-				const itemId = String(event.item_id);
-				const verdict = judgeUtterance(text, this.options.language);
-				if (!verdict.answer) {
-					this.diag.note("ignored", `${itemId}: "${text.trim()}" (${verdict.reason})`, { item_id: itemId, transcript: text, reason: verdict.reason });
-					// Out of the conversation too, so noise cannot steer later answers.
-					this.send({ type: "conversation.item.delete", item_id: itemId });
-					break;
-				}
-				this.options.memory.add("user", text);
-				this.options.onHeard?.(text);
-				this.request();
+			case "conversation.item.input_audio_transcription.completed":
+				void this.heard(String(event.item_id), String(event.transcript ?? ""));
 				break;
-			}
 			case "response.output_audio.delta": {
 				const itemId = String(event.item_id);
-				// Counted even after an interruption: the full length tells how much of the text was heard.
-				this.answer(itemId).bytes += Math.floor((String(event.delta).length * 3) / 4);
 				if (this.cut.has(itemId)) break;
 				if (this.playing?.itemId !== itemId) this.playing = { itemId, contentIndex: Number(event.content_index ?? 0) };
 				this.speaker?.audio(itemId, String(event.delta));
@@ -383,29 +343,12 @@ export class Realtime {
 			}
 			case "response.output_audio.done": {
 				const itemId = String(event.item_id);
-				this.answer(itemId).audioDone = true;
 				if (!this.cut.has(itemId)) this.speaker?.end(itemId);
-				this.remember(itemId);
-				break;
-			}
-			case "response.output_audio_transcript.done":
-			case "response.output_text.done": {
-				const itemId = String(event.item_id);
-				// Never heard, so not said.
-				if (this.silent) break;
-				this.answer(itemId).text = String(event.transcript ?? event.text ?? "");
-				this.remember(itemId);
 				break;
 			}
 			case "response.done": {
 				this.lastActivity = Date.now();
 				const response = event.response as { status?: string; status_details?: unknown; output?: OutputItem[] };
-				// A cancelled response may never send output_audio.done: its audio is complete now.
-				for (const item of response.output ?? []) {
-					if (item.id === undefined || !this.answers.has(item.id)) continue;
-					this.answer(item.id).audioDone = true;
-					this.remember(item.id);
-				}
 				const wait = response.status === "failed" ? rateLimitWait(response.status_details) : undefined;
 				if (wait !== undefined && this.refused < RETRIES) {
 					this.retry(wait);
@@ -430,29 +373,48 @@ export class Realtime {
 		}
 	}
 
-	/** Runs the response's tool calls, then lets the model continue with their results. */
+	/** Answers a turn that is meant for the agent; the others leave the conversation, so they cannot steer later answers. */
+	private async heard(itemId: string, text: string): Promise<void> {
+		const session = this.session;
+		const ignore = (reason: string) => {
+			this.diag.note("ignored", `${itemId}: "${text.trim()}" (${reason})`, { item_id: itemId, transcript: text, reason });
+			this.send({ type: "conversation.item.delete", item_id: itemId });
+		};
+		const verdict = judgeUtterance(text, this.options.language);
+		if (!verdict.answer) return ignore(verdict.reason);
+		if (isRequest(text, this.options.language)) this.askedAt = Date.now();
+		else if (this.options.watching && Date.now() - this.askedAt > FOLLOW_UP_MS) {
+			const watching = await this.options.watching().catch(() => false);
+			if (session !== this.session) return;
+			if (watching) return ignore("no request, while something plays");
+		}
+		this.options.onHeard?.(text);
+		this.request();
+	}
+
+	/** Runs the response's tool calls, then lets the model continue with their results unless all is done. */
 	private async finish(response: { status?: string; output?: OutputItem[] }): Promise<void> {
 		const session = this.session;
 		const calls = (response.output ?? []).filter((item) => item.type === "function_call");
 		if (calls.length === 0) {
-			this.options.onAnswered?.();
-			if (response.status !== "cancelled") this.onIdle?.();
-			this.idle();
+			this.settled(response.status !== "cancelled");
 			return;
 		}
 		this.phase = "tools";
 		let refresh = false;
+		let done = true;
 		for (const call of calls) {
 			const tool = this.options.tools.find((t) => t.name === call.name);
-			// Look-ups in the log stay out of it: later searches would find them instead of what they looked for.
-			if (!tool?.readsLog) this.options.memory.add("tool", `${call.name} ${call.arguments ?? ""}`);
 			const started = performance.now();
 			const output = await runTool(this.options.tools, String(call.name), String(call.arguments ?? ""));
 			if (session !== this.session) return;
-			if (tool?.speaks && !this.options.text && !output.startsWith("error:")) this.speech = output;
+			if (tool?.speaks && !this.options.text && !output.startsWith("error:")) {
+				this.speech = output;
+				if (/[?？]\s*$/.test(output)) this.askedAt = Date.now();
+			}
+			if (!completed(tool, String(call.arguments ?? ""), output)) done = false;
 			this.diag.tool(String(call.name), String(call.arguments ?? ""), output, performance.now() - started);
 			if (!output.startsWith("error:") && tool?.changesInstructions) refresh = true;
-			if (!tool?.readsLog) this.options.memory.add("result", output);
 			const item: Record<string, unknown> = { type: "function_call_output", call_id: call.call_id, output };
 			if (tool?.outdates && !output.startsWith("error:")) {
 				this.outdate(tool.name);
@@ -463,16 +425,19 @@ export class Realtime {
 		}
 		// Saved or deleted notes take effect in this session, not only after the next renewal.
 		if (refresh) this.send({ type: "session.update", session: { type: "realtime", instructions: this.options.instructions() } });
+		if (done) {
+			this.settled(true);
+			return;
+		}
 		// The continuation goes through the same path as a turn: fresh player state, pending turns included.
 		this.phase = "idle";
 		void this.respond();
 	}
-}
 
-/** The heard part of an answer, marked when it was cut off. */
-export function heardPart(text: string, ratio: number): string {
-	const value = text.trim();
-	if (ratio >= 0.98) return value;
-	const kept = cut(value, Math.ceil(value.length * Math.max(0, ratio))).trim();
-	return kept === "" ? "" : `${kept}…（ここで遮られた）`;
+	/** The request is dealt with. */
+	private settled(answered: boolean): void {
+		this.options.onAnswered?.();
+		if (answered) this.onIdle?.();
+		this.idle();
+	}
 }

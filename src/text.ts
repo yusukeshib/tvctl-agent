@@ -6,7 +6,15 @@ export function cut(text: string, chars: number): string {
 	return kept.length < text.length && /[\uD800-\uDBFF]$/.test(kept) ? kept.slice(0, -1) : kept;
 }
 
-/** JSON for the API; broken characters (also from logs written earlier) become U+FFFD. */
+/** JSON for the API; broken characters become U+FFFD. */
 export function wireJson(value: unknown): string {
 	return JSON.stringify(value, (_key, v: unknown) => (typeof v === "string" ? v.toWellFormed() : v));
+}
+
+export const clip = (text: string, chars: number): string => (text.length > chars ? `${cut(text, chars)}…` : text);
+
+/** Local date and time to the minute: the user speaks of "yesterday" in local time. */
+export function stamp(d: Date): string {
+	const two = (n: number) => String(n).padStart(2, "0");
+	return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
 }

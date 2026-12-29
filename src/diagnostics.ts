@@ -94,7 +94,7 @@ export class Diagnostics {
 	}
 
 	closed(code: number, reason: string, reconnecting: boolean): void {
-		this.note("session", `#${this.session} closed (${code}${reason ? ` ${reason}` : ""})${reconnecting ? "; reconnecting, the new session starts from the log" : ""}`, {
+		this.note("session", `#${this.session} closed (${code}${reason ? ` ${reason}` : ""})${reconnecting ? "; reconnecting with an empty conversation" : ""}`, {
 			code,
 			reason,
 			items: this.items.size,

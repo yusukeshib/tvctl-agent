@@ -1,7 +1,6 @@
 // What was watched and where each item was left, as tvctl keeps it (`tvctl recent`), also of what the
 // user played with the mouse; so "さっきのに戻して" is one call.
-import { stamp } from "./memory.ts";
-import { cut } from "./text.ts";
+import { cut, stamp } from "./text.ts";
 import type { TvctlRun } from "./tools.ts";
 
 /** An item of `tvctl recent`; times in Unix seconds, `start` where to go on (none: from the beginning). */
@@ -23,7 +22,7 @@ const clock = (s: number) => {
 	const rest = `${String(Math.floor((s % 3600) / 60)).padStart(h > 0 ? 2 : 1, "0")}:${String(s % 60).padStart(2, "0")}`;
 	return h > 0 ? `${h}:${rest}` : rest;
 };
-const at = (seconds: number) => stamp(new Date(seconds * 1000).toISOString());
+const at = (seconds: number) => stamp(new Date(seconds * 1000));
 
 export class Plays {
 	private readonly run: TvctlRun;

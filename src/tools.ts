@@ -2,11 +2,9 @@
 // shell; results are condensed to a few short lines for the voice model.
 import { execFile } from "node:child_process";
 import { log } from "./log.ts";
-import { clip, type Memory } from "./memory.ts";
 import { formatNotes, type Notes } from "./notes.ts";
 import { type Plays, reopen } from "./plays.ts";
-import { cut } from "./text.ts";
-import type { Tree } from "./tree.ts";
+import { clip, cut } from "./text.ts";
 import { webSearch } from "./web.ts";
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
@@ -209,8 +207,11 @@ export type Tool = {
 	run: (args: Args) => Promise<string>;
 	/** A successful call changes the session instructions (the notes): the running session is updated. */
 	changesInstructions?: boolean;
-	/** Looks things up in the log: neither the call nor its result is logged. */
-	readsLog?: boolean;
+	/**
+	 * A successful call with these arguments completes the request: its effect is on the screen, and the
+	 * model is not asked to go on (a response that says nothing costs as much as any other).
+	 */
+	completes?: (args: Args) => boolean;
 	/** A new result makes the earlier one useless: that one leaves the conversation. */
 	outdates?: boolean;
 	/** Speaks its result aloud (nothing else does). */
@@ -316,10 +317,9 @@ function searchTool(run: TvctlRun, services: Service[]): Tool | undefined {
 	};
 }
 
-/** What the agent can look up in its own past. */
-export type Past = { memory: Memory; tree: Tree; plays: Plays };
+const always = () => true;
 
-function pastTools(run: TvctlRun, { memory, tree, plays }: Past): Tool[] {
+function playTools(run: TvctlRun, plays: Plays): Tool[] {
 	return [
 		{
 			name: "go_back",
@@ -334,6 +334,7 @@ function pastTools(run: TvctlRun, { memory, tree, plays }: Past): Tool[] {
 				if (play === undefined) throw new Error("nothing was played before this");
 				return call(run, reopen(play));
 			},
+			completes: always,
 		},
 		{
 			name: "play_history",
@@ -343,28 +344,11 @@ function pastTools(run: TvctlRun, { memory, tree, plays }: Past): Tool[] {
 				await plays.refresh();
 				return plays.list(20, s(a.query)) || "no matches";
 			},
-			readsLog: true,
-		},
-		{
-			name: "search_history",
-			description:
-				"Search the whole log of past conversations with the user (what was said, searched, found and played), newest first. Lines are `id|date role: text`. Give words, dates, or both.",
-			parameters: object({ query: string("Words that must appear; few and short"), from: string("First day, YYYY-MM-DD"), to: string("Last day, YYYY-MM-DD") }),
-			run: async (a) => memory.search(s(a.query) ?? "", { from: s(a.from), to: s(a.to) }),
-			readsLog: true,
-		},
-		{
-			name: "zoom",
-			description:
-				"Zoom into your own context: open a line `id+n|...` of the past conversation (instructions or an earlier zoom) into finer lines. n = 1 gives message id whole; to see what surrounds message id, zoom id rounded down to a multiple of 16 with n = 16.",
-			parameters: object({ id: { type: "integer" }, n: { type: "integer", description: "Messages the line covers, a power of 2; default 1" } }, ["id"]),
-			run: async (a) => tree.zoom(Number(a.id), a.n === undefined ? 1 : Number(a.n)),
-			readsLog: true,
 		},
 	];
 }
 
-export function createTools(run: TvctlRun, webModel: string, services: Service[], notes?: Notes, past?: Past): Tool[] {
+export function createTools(run: TvctlRun, webModel: string, services: Service[], notes?: Notes, plays?: Plays): Tool[] {
 	const tvctl = (args: string[]) => call(run, args);
 	const memoryTools: Tool[] = notes
 		? [
@@ -399,7 +383,7 @@ export function createTools(run: TvctlRun, webModel: string, services: Service[]
 			run: async (a) => String(a.text),
 			speaks: true,
 		},
-		...(past ? pastTools(run, past) : []),
+		...(plays ? playTools(run, plays) : []),
 		...(search ? [search] : []),
 		{
 			name: "play",
@@ -421,18 +405,22 @@ export function createTools(run: TvctlRun, webModel: string, services: Service[]
 				if (s(a.subtitles)) argv.push("--subtitles", String(a.subtitles));
 				return tvctl(argv);
 			},
+			completes: always,
 		},
 		{
 			name: "playback",
 			description: "Play, pause, toggle, next/previous item or episode, or stop (ends playback; the home stays).",
 			parameters: object({ action: choice(["play", "pause", "toggle", "next", "prev", "stop"]) }, ["action"]),
 			run: (a) => tvctl([String(a.action)]),
+			// next and prev may have nowhere to go: the model looks at what came on.
+			completes: (a) => a.action !== "next" && a.action !== "prev",
 		},
 		{
 			name: "clear_search",
 			description: "Take the last search and its results off the TV's home (検索を消して), which then shows what was watched.",
 			parameters: object({}),
 			run: () => tvctl(["search", "--clear"]),
+			completes: always,
 		},
 		{
 			name: "home",
@@ -440,6 +428,7 @@ export function createTools(run: TvctlRun, webModel: string, services: Service[]
 				"The TV's home screen with the search results. on: show it over what plays, which goes on behind it. off: back to the video (動画に戻して), when the home covers one.",
 			parameters: object({ on: choice([true, false]) }, ["on"]),
 			run: (a) => tvctl(["home", a.on === true ? "on" : "off"]),
+			completes: always,
 		},
 		{
 			name: "seek",
@@ -451,6 +440,7 @@ export function createTools(run: TvctlRun, webModel: string, services: Service[]
 				if (p.startsWith("-")) return tvctl(["back", p.slice(1)]);
 				return tvctl(["seek", p]);
 			},
+			completes: always,
 		},
 		{
 			name: "volume",
@@ -461,6 +451,7 @@ export function createTools(run: TvctlRun, webModel: string, services: Service[]
 				if (typeof a.level !== "number") throw new Error("give level or mute");
 				return tvctl(["volume", String(Math.round(Math.min(100, Math.max(0, a.level))))]);
 			},
+			completes: always,
 		},
 		{
 			name: "subtitles",
@@ -479,12 +470,14 @@ export function createTools(run: TvctlRun, webModel: string, services: Service[]
 			description: "Playback speed, e.g. 1, 1.25, 1.5.",
 			parameters: object({ rate: { type: "number" } }, ["rate"]),
 			run: (a) => tvctl(["speed", String(a.rate)]),
+			completes: always,
 		},
 		{
 			name: "quality",
 			description: "Video quality; values are in status (available qualities), e.g. hd1080.",
 			parameters: object({ value: string() }, ["value"]),
 			run: (a) => tvctl(["quality", String(a.value)]),
+			completes: always,
 		},
 		{
 			name: "window",
@@ -500,12 +493,14 @@ export function createTools(run: TvctlRun, webModel: string, services: Service[]
 				if (s(a.size)) argv.push("--size", String(a.size));
 				return tvctl(argv);
 			},
+			completes: always,
 		},
 		{
 			name: "fullscreen",
 			description: "Fullscreen on, off, or toggle.",
 			parameters: object({ mode: choice(["on", "off", "toggle"]) }, ["mode"]),
 			run: (a) => tvctl(a.mode === "toggle" ? ["fullscreen"] : ["fullscreen", String(a.mode)]),
+			completes: always,
 		},
 		{
 			name: "status",
@@ -528,6 +523,20 @@ export async function playerState(run: TvctlRun): Promise<string> {
 	const result = await run(["status"]);
 	if (!result.ok) return cut(result.stderr.replace(/^error:\s*/, "").trim(), 200) || "unknown";
 	return condenseStatus(result.stdout, { position: false });
+}
+
+/** Whether a video plays in view: not paused, and not behind the home, where the user is choosing. */
+export async function isWatching(run: TvctlRun): Promise<boolean> {
+	const result = await run(["status"]);
+	if (!result.ok) return false;
+	const top = obj_(JSON.parse(result.stdout) as Json);
+	return top?.home !== true && obj_(top?.player)?.state === "playing";
+}
+
+/** Whether a call ended its request: it succeeded with nothing left to tell or to wait for. */
+export function completed(tool: Tool | undefined, argsJson: string, output: string): boolean {
+	if (tool?.completes === undefined || output.startsWith("error:") || /(^|; )(warning|pending): /.test(output)) return false;
+	return tool.completes((argsJson ? JSON.parse(argsJson) : {}) as Args);
 }
 
 /** Runs a tool call; errors become the tool's output so the model can say what went wrong. */
