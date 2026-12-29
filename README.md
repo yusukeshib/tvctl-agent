@@ -18,7 +18,7 @@ Work in progress. macOS 26 or later on Apple silicon.
   with Apple's voice processing (echo cancellation, so the agent does not hear
   itself) and plays the agent's speech. JSON lines on stdin/stdout.
 - `src/`: the agent daemon (Node.js, TypeScript): the Realtime session
-  (`realtime.ts`), the tools (`tools.ts`), and the conversation log (`memory.ts`).
+  (`realtime.ts`), the tools (`tools.ts`), and which turns are for the agent (`utterance.ts`).
 
 ## Install
 
@@ -38,38 +38,32 @@ node src/main.ts --text "一時停止して"
 
 While the agent speaks, `tvctl duck` lowers the player (`speech.duck_level`).
 
-## Memory
+## What it keeps
 
-Every turn (what you said, the spoken replies, tool calls and their results) is appended to
-`~/Library/Application Support/tvctl-agent/conversation.jsonl`. A Realtime
-session lasts at most 60 minutes; the agent renews it at a quiet moment. Each new session starts with:
+Every answer sends the whole session to the model again: the instructions, the tools and the conversation. To
+keep that small, a session starts with an empty conversation and only this about the past:
 
-- the latest part of the log, whole (`memory.recent_chars`);
-- everything before it as summary lines, coarser the older they are (`memory.history_chars`). They come
-  from a binary tree over the messages, after [OptChat](https://gist.github.com/VictorTaelin/91837951a5ce5b38f341ec1ba1df6449),
-  built in the background by `memory.summary_model` into `summaries.jsonl` (`tree.ts`). The first start on an
-  existing log summarizes all of it;
-- the last things watched, from `tvctl recent` (`plays.ts`): title, URL and where each was left.
+- the notes: when you ask it to remember something lasting ("返事は最小限に"), the agent saves a line in
+  `~/Library/Application Support/tvctl-agent/notes.txt`, and every session's instructions include all of them;
+- the last things watched, from `tvctl recent` (`plays.ts`): title, URL and where each was left. `play_history`
+  lists more, and `go_back` reopens the last thing really watched, where it was left.
 
-The agent looks further back with tools: `zoom` opens a summary line into finer ones, down to the message;
-`search_history` searches the whole log by words and dates; `play_history` lists what was played; and
-`go_back` reopens the last thing really watched, where it was left.
+Within a session, the server drops the oldest half of the conversation when it passes
+`realtime.max_conversation_tokens`. A session lasts at most 60 minutes; the agent renews it at a quiet moment.
 
 ## Turns
 
 The Realtime session detects when you stop speaking, but the agent answers only after the transcript
 shows the turn is meant for it: empty turns, fillers ("ええ", "うん") and fragments in other scripts or
 lone foreign words (what the microphone makes of TV audio and room noise) are logged as `[ignored]` and
-get no answer. Before each answer the model is told what the player shows (`Player now: ...`) when
+get no answer. While a video plays in view (not paused, and not behind the home), a turn must also sound like
+a request (a command, a number, a service, a question about what is on), or follow one within 20 seconds:
+the rest is the TV's own sound or people talking. Before each answer the model is told what the player shows (`Player now: ...`) when
 that changed, so "次の曲" or "これ何?" are read against what is on.
 
-When you ask it to remember something lasting ("返事は最小限に"), the agent saves a note in
-`notes.txt` next to the conversation log; every session's instructions include all notes, so they do
-not scroll out like the conversation does. An answer you talk over is remembered only as far as you
-heard it.
-
 The agent acts without talking: answers are requested as text and never spoken, and only the `speak` tool is
-heard, for answers to questions and for failures.
+heard, for answers to questions and for failures. After a successful play, pause, seek, volume or window
+command the model is not asked for anything more.
 
 A search shows its results on the TV's home, numbered from 1, and `play` takes the number and reads the URL
 from `tvctl status`: the model cannot miscopy a URL, and "3番" means what the user sees, also after a search

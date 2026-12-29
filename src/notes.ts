@@ -1,5 +1,5 @@
 // Lasting things the user asked the agent to remember ("keep replies short", "I watch Netflix in Japanese").
-// Unlike the conversation log, notes never scroll out: every session's instructions include all of them.
+// Unlike the conversation, notes outlive a session: every session's instructions include all of them.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { cut } from "./text.ts";

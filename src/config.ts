@@ -14,9 +14,11 @@ export type Config = {
 		eagerness: string;
 		/** near_field (headset, lavalier), far_field (laptop or room mic), or off. */
 		noiseReduction: string;
-		/** Transcribes what you say, for the log and memory. */
+		/** Transcribes what you say: decides which turns are answered, and for the log. */
 		transcribeModel: string;
 		language: string;
+		/** Most tokens of conversation a response is given; past it the oldest half is dropped. */
+		maxConversationTokens: number;
 	};
 	audio: {
 		/** Cancel the agent's own voice from the microphone (lets you talk over it). */
@@ -38,17 +40,7 @@ export type Config = {
 		audio: boolean;
 		keepDays: number;
 	};
-	memory: {
-		/** How much of the recent conversation (characters) each new session starts with. */
-		recentChars: number;
-		/** Budget (characters) for the summaries of everything before that. */
-		historyChars: number;
-		/** Model that writes the summaries. */
-		summaryModel: string;
-	};
 	paths: {
-		/** The conversation log (JSON lines), the agent's memory across sessions. */
-		memory: string;
 		/** Lasting notes (the remember tool), in every session's instructions. */
 		notes: string;
 		tvctl: string;
@@ -87,7 +79,6 @@ export function parseConfig(text: string): Config {
 	const realtime = table(root.realtime, "realtime");
 	const speech = table(root.speech, "speech");
 	const audio = table(root.audio, "audio");
-	const memory = table(root.memory, "memory");
 	const logs = table(root.log, "log");
 	const paths = table(root.paths, "paths");
 	const eagerness = get(realtime, "eagerness", "string", "auto");
@@ -102,6 +93,7 @@ export function parseConfig(text: string): Config {
 			noiseReduction,
 			transcribeModel: get(realtime, "transcribe_model", "string", "gpt-4o-mini-transcribe"),
 			language: get(realtime, "language", "string", "ja"),
+			maxConversationTokens: get(realtime, "max_conversation_tokens", "number", 12_000),
 		},
 		audio: {
 			echoCancellation: get(audio, "echo_cancellation", "boolean", true),
@@ -117,13 +109,7 @@ export function parseConfig(text: string): Config {
 			audio: get(logs, "audio", "boolean", false),
 			keepDays: get(logs, "keep_days", "number", 14),
 		},
-		memory: {
-			recentChars: get(memory, "recent_chars", "number", 6000),
-			historyChars: get(memory, "history_chars", "number", 4000),
-			summaryModel: get(memory, "summary_model", "string", "gpt-5.4-mini"),
-		},
 		paths: {
-			memory: expand(get(paths, "memory", "string", "~/Library/Application Support/tvctl-agent/conversation.jsonl")),
 			notes: expand(get(paths, "notes", "string", "~/Library/Application Support/tvctl-agent/notes.txt")),
 			tvctl: expand(get(paths, "tvctl", "string", "tvctl")),
 			voice: expand(get(paths, "voice", "string", join(repoRoot, "voice/.build/release/tvctl-voice"))),

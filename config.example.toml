@@ -10,9 +10,11 @@ voice = "marin"
 eagerness = "auto"
 # near_field (headset, lavalier mic), far_field (laptop or room mic), or off.
 noise_reduction = "near_field"
-# Transcribes what you say, for the log and memory.
+# Transcribes what you say: decides which turns are answered, and for the log.
 transcribe_model = "gpt-4o-mini-transcribe"
 language = "ja"
+# Every answer sends the conversation again. Past this many tokens the oldest half is dropped.
+max_conversation_tokens = 12000
 
 [audio]
 # Cancel the agent's own voice from the microphone, so you can talk over it.
@@ -38,15 +40,7 @@ audio = false
 # Runs older than this are deleted at start.
 keep_days = 14
 
-[memory]
-# Each new session (they last at most 60 minutes) starts with this much of the recent conversation.
-recent_chars = 6000
-# Budget for the summaries of everything before that, and the model that writes them.
-history_chars = 4000
-summary_model = "gpt-5.4-mini"
-
 [paths]
-# memory = "~/Library/Application Support/tvctl-agent/conversation.jsonl"
 # Lasting notes the agent saves when you ask it to remember something (one per line; editable).
 # notes = "~/Library/Application Support/tvctl-agent/notes.txt"
 # tvctl = "tvctl"

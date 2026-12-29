@@ -3,21 +3,18 @@
 //   node src/main.ts [--config PATH] [--text "コマンド"]
 // --text sends one typed message (text only, no microphone; for testing) and exits.
 import { execFile, spawn } from "node:child_process";
-import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import { defaultConfigPath, loadConfig } from "./config.ts";
 import { Diagnostics } from "./diagnostics.ts";
 import { buildInstructions } from "./instructions.ts";
 import { log } from "./log.ts";
-import { Memory } from "./memory.ts";
 import { openaiKey } from "./openai.ts";
 import { Plays } from "./plays.ts";
 import { Realtime } from "./realtime.ts";
 import { Notes } from "./notes.ts";
-import { createTools, execTvctl, loadServices, playerState, type Service, type TvctlRun } from "./tools.ts";
+import { createTools, execTvctl, isWatching, loadServices, playerState, type Service, type TvctlRun } from "./tools.ts";
 import { Trace } from "./trace.ts";
-import { openaiSummarize, Tree } from "./tree.ts";
 
 function flag(name: string): string | undefined {
 	const i = process.argv.indexOf(name);
@@ -54,12 +51,8 @@ process.on("unhandledRejection", (error) => {
 // launchd starts without the shell's environment: read the key from the login shell.
 if (openaiKey() === undefined) diagnostics.note("main", "OPENAI_API_KEY not found");
 
-const memory = new Memory(config.paths.memory);
 const notes = new Notes(config.paths.notes);
-// Next to the log: the log's summaries (made only by the long-running agent).
-const beside = (name: string) => join(dirname(config.paths.memory), name);
 const once = flag("--text");
-const tree = new Tree(beside("summaries.jsonl"), memory, once === undefined ? openaiSummarize(config.memory.summaryModel) : undefined);
 const plainTvctl = execTvctl(config.paths.tvctl);
 // What the user said last. The TV's home shows it, with the search it led to: also with a second one
 // for the same words.
@@ -78,33 +71,20 @@ try {
 } catch (error) {
 	diagnostics.note("main", `no search: ${(error as Error).message}`);
 }
-const tools = createTools(tvctl, config.webSearchModel, services, notes, { memory, tree, plays });
+const tools = createTools(tvctl, config.webSearchModel, services, notes, plays);
 const serviceNames = services.map((s) => s.name);
 const options = {
 	...config.realtime,
-	instructions: () => {
-		const recent = memory.recent(config.memory.recentChars);
-		return buildInstructions({
-			recent: recent.text,
-			history: tree.view(recent.first, config.memory.historyChars),
-			plays: plays.list(5),
-			extra: config.instructions,
-			notes: notes.list(),
-			services: serviceNames,
-		});
-	},
+	instructions: () => buildInstructions({ plays: plays.list(5), extra: config.instructions, notes: notes.list(), services: serviceNames }),
 	onHeard: (text: string) => {
 		words = text.trim();
 		if (words !== "") void tellWords();
 	},
-	onAnswered: () => {
-		tree.kick();
-		void refreshPlays();
-	},
+	onAnswered: () => void refreshPlays(),
 	tools,
-	memory,
 	diagnostics,
 	playerState: () => playerState(tvctl),
+	watching: () => isWatching(tvctl),
 };
 
 if (once !== undefined) {
@@ -116,7 +96,6 @@ if (once !== undefined) {
 	process.exit(0);
 }
 
-tree.kick();
 const run = promisify(execFile);
 try {
 	await run(config.paths.tvctl, ["server", "up"]);

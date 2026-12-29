@@ -1,10 +1,6 @@
 import { formatNotes } from "./notes.ts";
 
 export type InstructionParts = {
-	/** The latest messages, whole. */
-	recent?: string;
-	/** Summaries of everything before them. */
-	history?: string;
 	/** The last things played. */
 	plays?: string;
 	/** The user's own instructions, from the config. */
@@ -15,7 +11,7 @@ export type InstructionParts = {
 };
 
 /** Session instructions for the voice model. */
-export function buildInstructions({ recent, history, plays, extra, notes = [], services = [], now = new Date() }: InstructionParts): string {
+export function buildInstructions({ plays, extra, notes = [], services = [], now = new Date() }: InstructionParts): string {
 	const routes = [
 		services.includes("spotify") ? "Music goes to Spotify" : undefined,
 		services.includes("youtube") ? "videos, news and live streams go to YouTube" : undefined,
@@ -50,11 +46,11 @@ your tools (tvctl): search, play, pause, seek, volume, subtitles and so on.
   was asked for; if not, search again differently, and say so if it cannot be found. Pick the service from search_media's list.${routing}${news}
 - Use status when you need details (position, subtitles, volume). Use web_search for facts first (which
   song or show the user means, schedules, questions about the world).
-- You remember. Below are the user's notes, what was played, and the past conversation: old parts as
-  summary lines "id+n|date text" (n messages from message id), recent ones whole. zoom opens a summary
-  line into detail, search_history searches everything ever said or found, play_history lists what was
-  played. When the user refers to the past ("前に見たやつ", "昨日の", "言ったでしょ"), look there before
-  you ask or answer; never say you cannot remember, look back or zoom.
+- Call every tool a request needs in one response, in order (play, then fullscreen): once playback, the
+  volume or the window did what was asked, you get no further turn until the user speaks.
+- Below are the user's notes and what was played last; play_history lists more. When the user refers to
+  something watched before ("前に見たやつ", "昨日の"), look there first. What was said in earlier
+  conversations is not kept.
 - "戻して", "動画に戻して" while the home covers a video: call home with on: false.
   "さっきのに戻して", "それじゃない、戻して" after something else came on: call go_back at once. (playback
   prev only moves within a service's own list.)
@@ -67,5 +63,5 @@ The user's notes (always follow them):
 ${formatNotes(notes)}
 
 Now: ${date}.
-${plays ? `\nPlayed last (newest first):\n${plays}\n` : ""}${history ? `\nEarlier conversation, summarized (zoom opens a line):\n${history}\n` : ""}${recent ? `\nThe latest conversation (from earlier sessions):\n${recent}\n` : ""}${extra ? `\n${extra}\n` : ""}`;
+${plays ? `\nPlayed last (newest first):\n${plays}\n` : ""}${extra ? `\n${extra}\n` : ""}`;
 }
