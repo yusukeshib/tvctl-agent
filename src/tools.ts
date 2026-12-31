@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import { log } from "./log.ts";
 import { type Journal, KINDS, type Lookup } from "./journal.ts";
 import { type Plays, reopen } from "./plays.ts";
-import { notGoingBack } from "./utterance.ts";
+import { meansPause, notGoingBack, pickedNumber } from "./utterance.ts";
 import { clip, cut } from "./text.ts";
 import { webSearch } from "./web.ts";
 
@@ -278,7 +278,7 @@ export async function loadServices(run: TvctlRun): Promise<Service[]> {
 const union = (lists: string[][]): string[] => [...new Set(lists.flat())].sort();
 
 /** search_media, built from the services tvctl reports; undefined when there are none. */
-function searchTool(run: TvctlRun, services: Service[]): Tool | undefined {
+function searchTool(run: TvctlRun, services: Service[], journal?: Journal): Tool | undefined {
 	if (services.length === 0) return undefined;
 	const kinds = union(services.map((s) => s.kindFilter));
 	const sites = union(services.map((s) => s.sites));
@@ -304,7 +304,13 @@ function searchTool(run: TvctlRun, services: Service[]): Tool | undefined {
 		outdates: true,
 		description: `Search a service for something to play; shows the results on the TV and returns them, numbered from 1 as on the screen, for play. Query with the title, artist or topic alone, without words like 最新, 今週 or 放送分; on TVer an episode number or year may follow the title (VIVANT 第11話). Write foreign titles in their own spelling (VIVANT, not ビバン). Episode numbers can run on over seasons: the first episode of a season is the oldest one of that season or year in the list, whatever its number. Results are in the service's order, not by date: for the latest, compare the published dates (a TVer show's episodes and a YouTube channel's newest videos come newest first; sort popular does not find new ones). If nothing fits, try another spelling or another service. Services:\n${lines.join("\n")}`,
 		parameters: object(properties, ["service", "query"]),
-		run: (a) => {
+		run: async (a) => {
+			// A new search may put something else at the number the user reads on the screen.
+			const number = pickedNumber(journal?.justSaid(20)[0] ?? "");
+			if (number !== undefined) {
+				const shown = parseShown(await call(run, ["status"], (out) => out));
+				if (shown?.results[number - 1] !== undefined) throw new Error(`the user picked result ${number} of the search "${shown.query}", which is there already: call play with result ${number}`);
+			}
 			const service = services.find((sv) => sv.name === a.service);
 			if (service === undefined) throw new Error(`unknown service ${String(a.service)}`);
 			const argv = ["search", service.name, String(a.query), "--limit", a.all === true ? "200" : "30"];
@@ -401,7 +407,7 @@ function recallTool(journal: Journal): Tool {
 
 export function createTools(run: TvctlRun, webModel: string, services: Service[], plays?: Plays, journal?: Journal): Tool[] {
 	const tvctl = (args: string[]) => call(run, args);
-	const plain = searchTool(run, services);
+	const plain = searchTool(run, services, journal);
 	// go_back searches again through the recorded one, so that a second go_back leads to where it came from.
 	const search = plain && recorded(plain, journal);
 	const tools: Tool[] = [
@@ -443,9 +449,9 @@ export function createTools(run: TvctlRun, webModel: string, services: Service[]
 		},
 		{
 			name: "playback",
-			description: "Play, pause, toggle, next/previous item or episode, or stop (ends playback; the home stays).",
+			description: "Play, pause (止めて, ストップ), toggle, next/previous item or episode, or stop: ends playback for good and shows the home, only for 終了して, 消して, 閉じて.",
 			parameters: object({ action: choice(["play", "pause", "toggle", "next", "prev", "stop"]) }, ["action"]),
-			run: (a) => tvctl([String(a.action)]),
+			run: (a) => tvctl([a.action === "stop" && meansPause(journal?.justSaid(20)[0] ?? "") ? "pause" : String(a.action)]),
 			// next and prev may have nowhere to go: the model looks at what came on.
 			completes: (a) => a.action !== "next" && a.action !== "prev",
 		},

@@ -58,6 +58,9 @@ say about how to behave holds until the session ends.
 `go_back` is refused when the last words name a time ("10秒戻って") or do not ask to go back at all: the model
 sometimes took those for it and opened an earlier video.
 
+In the same way "止めて" pauses even when the model chose to stop, "3番" plays what is on the screen instead of
+searching again, and a question about the past must be looked up.
+
 `play` goes on where something was left, unless you ask for the beginning.
 
 Within a session, the server drops the oldest half of the conversation when it passes

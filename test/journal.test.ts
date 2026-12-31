@@ -133,3 +133,17 @@ test("going back in time never opens another video", async () => {
 	assert.match(await t.use("go_back"), /^error: .*seek/);
 	assert.equal(t.calls.some((c) => c[0] === "open"), false);
 });
+
+test("a number picks from the screen instead of searching again, and 止めて pauses", async () => {
+	const t = tv();
+	await t.use("search_media", { service: "youtube", query: "しげ旅" });
+	t.journal.said("1番再生して");
+	assert.match(await t.use("search_media", { service: "youtube", query: "しげ旅" }), /^error: .*call play with result 1/);
+	assert.equal(t.searches().length, 1);
+	t.journal.said("止めて");
+	await t.use("playback", { action: "stop" });
+	assert.deepEqual(t.calls.at(-1), ["pause"]);
+	t.journal.said("終了して");
+	await t.use("playback", { action: "stop" });
+	assert.deepEqual(t.calls.at(-1), ["stop"]);
+});

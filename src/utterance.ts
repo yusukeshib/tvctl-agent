@@ -76,3 +76,29 @@ export function notGoingBack(recent: string[]): string | undefined {
 	}
 	return undefined;
 }
+
+/** "止めて" is the pause button; ending playback takes other words (終了して, 消して, 閉じて, やめて). */
+export function meansPause(words: string): boolean {
+	return /止め|とめて|止まっ|止まれ|ストップ/u.test(words) && !/終|消し|消せ|閉じ|やめ|完全/u.test(words);
+}
+
+const digits = "一二三四五六七八九";
+function numeral(text: string): number {
+	if (/^\d+$/.test(text)) return Number(text);
+	const [tens, ones] = text.includes("十") ? text.split("十") : ["", text];
+	const ten = text.includes("十") ? (tens === "" ? 1 : digits.indexOf(tens) + 1) : 0;
+	return ten * 10 + (ones === "" ? 0 : digits.indexOf(ones) + 1);
+}
+
+/** The number, when all the user said is to take a result by it: "3番", "三番再生して", "じゃあ3番目のやつで". */
+export function pickedNumber(words: string): number | undefined {
+	const said = /^(?:じゃあ|じゃ|えっと|あの|うん)?(\d+|[一二三四五六七八九]?十[一二三四五六七八九]?|[一二三四五六七八九])番目?(?:の)?(?:やつ|動画)?(?:を|で|が)?(?:再生|見せ|見る|見たい|流し|かけ|開い|お願い|いい)?(?:して|て|します|ください)?$/u.exec(
+		words.normalize("NFKC").replace(/[\s\p{P}]/gu, ""),
+	);
+	return said ? numeral(said[1]) : undefined;
+}
+
+/** A question about what was done or said before: it takes a look at the records, never silence. */
+export function asksAboutPast(words: string): boolean {
+	return /昨日|一昨日|おととい|前に|この前|こないだ|さっき|先週|今日|今朝/u.test(words) && /覚えて|っけ|(何|なに|なん|どれ|どの|いつ).*(検索|探し|見た|見て|観た|聞い|言っ|頼ん|話し|再生|やった)/u.test(words);
+}
