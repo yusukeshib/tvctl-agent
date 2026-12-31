@@ -8,7 +8,7 @@ import { Diagnostics } from "./diagnostics.ts";
 import { openaiKey } from "./openai.ts";
 import { wireJson } from "./text.ts";
 import { completed, runTool, type Tool } from "./tools.ts";
-import { isRequest, judgeUtterance } from "./utterance.ts";
+import { asksAboutPast, isRequest, judgeUtterance } from "./utterance.ts";
 
 type Event = { type: string; [key: string]: unknown };
 type OutputItem = { type: string; id?: string; name?: string; call_id?: string; arguments?: string };
@@ -86,6 +86,8 @@ export class Realtime {
 	private misconfigured = 0;
 	private phase: Phase = "idle";
 	private pending = false;
+	/** The next response must call a tool: a question about the past is not left without an answer. */
+	private mustLook = false;
 	/** What the next response says aloud (the `speak` tool). */
 	private speech: string | undefined;
 	/** What the running response says aloud, kept for a retry. */
@@ -158,6 +160,7 @@ export class Realtime {
 		this.configured = false;
 		this.phase = "idle";
 		this.pending = false;
+		this.mustLook = false;
 		this.speech = undefined;
 		this.speaking = undefined;
 		this.refused = 0;
@@ -207,6 +210,7 @@ export class Realtime {
 		return new Promise((resolve) => {
 			this.onIdle = resolve;
 			this.options.onHeard?.(text);
+			this.mustLook = asksAboutPast(text);
 			this.send({ type: "conversation.item.create", item: { type: "message", role: "user", content: [{ type: "input_text", text }] } });
 			this.request();
 		});
@@ -242,8 +246,11 @@ export class Realtime {
 		if (speech === undefined) this.pending = false;
 		if (speech !== undefined) {
 			this.send({ type: "response.create", response: { tool_choice: "none", instructions: `Say exactly this in Japanese and nothing else: ${speech}` } });
-		} else if (!this.options.text) this.send({ type: "response.create", response: { output_modalities: ["text"] } });
-		else this.send({ type: "response.create" });
+		} else {
+			const response = { ...(this.options.text ? {} : { output_modalities: ["text"] }), ...(this.mustLook ? { tool_choice: "required" } : {}) };
+			this.mustLook = false;
+			this.send({ type: "response.create", ...(Object.keys(response).length > 0 ? { response } : {}) });
+		}
 	}
 
 	/** Back to idle: answer a turn that arrived meanwhile. */
@@ -389,6 +396,7 @@ export class Realtime {
 			if (watching) return ignore("no request, while something plays");
 		}
 		this.options.onHeard?.(text);
+		this.mustLook = asksAboutPast(text);
 		this.request();
 	}
 
