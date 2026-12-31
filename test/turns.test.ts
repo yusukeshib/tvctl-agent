@@ -1,9 +1,11 @@
+process.env.TZ = "America/New_York";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { rateLimitWait, Realtime } from "../src/realtime.ts";
 import { cut } from "../src/text.ts";
-import { completed, createTools, isWatching, playerState, runTool, type Tool } from "../src/tools.ts";
-import { asksAboutPast, isRequest, judgeUtterance, meansPause, pickedNumber } from "../src/utterance.ts";
+import { completed, createTools, isWatching, playerState, runTool, type Tool, shownUrl } from "../src/tools.ts";
+import { calendar } from "../src/text.ts";
+import { isRequest, judgeUtterance, meansPause } from "../src/utterance.ts";
 
 test("judgeUtterance drops noise and fillers, keeps requests", () => {
 	for (const noise of ["안녕하세요.", "Başlı.", "beginner", "ええ。", "お。", "うん", "  ", "Agrađe."]) {
@@ -386,25 +388,6 @@ test("止めて pauses; only words for ending end", () => {
 	for (const w of ["終了して", "再生止めて消して", "閉じて", "次の曲"]) assert.equal(meansPause(w), false, w);
 });
 
-test("pickedNumber reads a bare choice and nothing else", () => {
-	for (const [w, n] of [["3番再生して", 3], ["三番。", 3], ["じゃあ12番目のやつで", 12], ["二十一番", 21], ["十番", 10], ["１番お願いします", 1]] as const) assert.equal(pickedNumber(w), n, w);
-	for (const w of ["3番目に新しいニュースを検索して", "3話再生して", "一番人気の動画", "VIVANTの3番"]) assert.equal(pickedNumber(w), undefined, w);
-});
-
-test("a question about the past must look something up, other turns are free to do nothing", async () => {
-	for (const w of ["昨日何検索したか覚えてる?", "昨日、俺なんのニュースのこと聞いたっけ?", "さっき何見てた?"]) assert.equal(asksAboutPast(w), true, w);
-	for (const w of ["さっきのに戻して", "これ何?", "昨日のバラエティ探して", "今日何日?"]) assert.equal(asksAboutPast(w), false, w);
-	const s = session(() => "x");
-	s.handle(turn("u1", "昨日何検索したか覚えてる?"));
-	await tick();
-	assert.deepEqual(s.sent.at(-1)?.response, { output_modalities: ["text"], tool_choice: "required" });
-	s.handle({ type: "response.done", response: { id: "r1", status: "completed", output: [] } });
-	s.handle(turn("u2", "止めて"));
-	await tick();
-	assert.deepEqual(s.sent.at(-1)?.response, { output_modalities: ["text"] });
-	s.rt.close();
-});
-
 test("an answer that was looked up and only written is said; other writing stays silent", async () => {
 	const tools: Tool[] = [
 		{ name: "recall", description: "", parameters: {}, informs: true, run: async () => "x" },
@@ -438,4 +421,15 @@ test("an answer that was looked up and only written is said; other writing stays
 	await done(text("了解"));
 	assert.equal(spoken(), 1);
 	s.rt.close();
+});
+
+test("calendar counts the days for the model, over a new year too", () => {
+	assert.equal(calendar(new Date("2026-12-31T17:00:00-05:00")), "Today is 2026-12-31, yesterday was 2026-12-30, the day before 2026-12-29. This week began on 2026-12-28; last week was 2026-12-21 to 2026-12-27.");
+	assert.match(calendar(new Date("2027-01-03T09:00:00-05:00")), /This week began on 2026-12-28; last week was 2026-12-21 to 2026-12-27/);
+});
+
+test("play takes the search as the player state names it, not another one", () => {
+	const status = JSON.stringify({ home: true, search: { service: "youtube", query: "しげ旅", results: [{ url: "u" }] } });
+	for (const q of ["しげ旅", 'youtube: "しげ旅"', undefined]) assert.equal(shownUrl(status, 1, q), "u");
+	assert.throws(() => shownUrl(status, 1, "しげ旅 スペイン"), /search again/);
 });

@@ -24,6 +24,11 @@ const clock = (s: number) => {
 };
 const at = (seconds: number) => stamp(new Date(seconds * 1000));
 
+export function playLine(p: Play): string {
+	const left = p.finished ? ", watched to the end" : p.start !== undefined ? `, left at ${clock(p.start)}${p.duration ? `/${clock(p.duration)}` : ""}` : "";
+	return `${at(p.started)}-${at(p.until).slice(11)} ${p.service}: "${p.title}"${p.by ? ` (${p.by})` : ""}${left} ${p.url}`;
+}
+
 export class Plays {
 	private readonly run: TvctlRun;
 	/** Newest first, as of the last refresh. */
@@ -49,20 +54,14 @@ export class Plays {
 		return this.items.find((p) => p.url === url)?.start;
 	}
 
-	/** Items as lines, newest first. */
-	list(limit: number, query = ""): string {
-		const words = query.normalize("NFKC").toLowerCase().split(/\s+/).filter((w) => w !== "");
-		return this.items
-			.filter((p) => {
-				const text = `${p.service} ${p.title} ${p.by ?? ""}`.normalize("NFKC").toLowerCase();
-				return words.every((w) => text.includes(w));
-			})
-			.slice(0, limit)
-			.map((p) => {
-				const left = p.finished ? ", watched to the end" : p.start !== undefined ? `, left at ${clock(p.start)}${p.duration ? `/${clock(p.duration)}` : ""}` : "";
-				return `${at(p.started)}-${at(p.until).slice(11)} ${p.service}: "${p.title}"${p.by ? ` (${p.by})` : ""}${left} ${p.url}`;
-			})
-			.join("\n");
+	/** Newest first. */
+	all(): readonly Play[] {
+		return this.items;
+	}
+
+	/** The last items as lines, newest first. */
+	list(limit: number): string {
+		return this.items.slice(0, limit).map(playLine).join("\n");
 	}
 }
 

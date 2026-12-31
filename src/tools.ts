@@ -2,9 +2,10 @@
 // shell; results are condensed to a few short lines for the voice model.
 import { execFile } from "node:child_process";
 import { log } from "./log.ts";
-import { type Journal, KINDS, type Lookup } from "./journal.ts";
+import type { Journal } from "./journal.ts";
 import { type Plays, reopen } from "./plays.ts";
-import { meansPause, notGoingBack, pickedNumber } from "./utterance.ts";
+import { PARTS, recall } from "./recall.ts";
+import { meansPause, notGoingBack } from "./utterance.ts";
 import { clip, cut } from "./text.ts";
 import { webSearch } from "./web.ts";
 
@@ -108,7 +109,9 @@ const plain = (query: string) => query.normalize("NFKC").toLowerCase().replace(/
 export function shownUrl(output: string, number: number, query?: string): string {
 	const shown = parseShown(output);
 	if (shown === undefined) throw new Error("no search results on the screen; search first");
-	if (query !== undefined && plain(query) !== plain(shown.query)) {
+	// The model may name it as the player state does: youtube: "query".
+	const named = query && plain(query).replace(new RegExp(`^${plain(shown.service)}\\s*:\\s*`), "").replace(/^["「](.*)["」]$/, "$1");
+	if (named !== undefined && named !== "" && named !== plain(shown.query)) {
 		throw new Error(`the screen now shows the results of "${shown.query}", not of "${query}"; search again`);
 	}
 	const url = shown.results[number - 1]?.url;
@@ -131,7 +134,7 @@ function condenseHome(output: string, titles: number): string {
 		else {
 			const list = shown.results.slice(0, titles).map((r, i) => `${i + 1}. ${clip(brief(r.title), 40)}`);
 			const rest = shown.results.length > titles ? ` ... ${shown.results.length}` : "";
-			parts.push(`on the home: ${what}: ${list.join(" ")}${rest}`);
+			parts.push(`on the home, for play by number: ${what}: ${list.join(" ")}${rest}`);
 		}
 	}
 	return parts.join("; ");
@@ -154,6 +157,9 @@ export function condenseSearch(output: string): string {
 	const results = data.results ?? [];
 	if (results.length === 0) return "no results";
 	const text = (v: Json | undefined) => (typeof v === "string" && v !== "" ? v : undefined);
+	// The order is not by date, and the model tends to take the first one for the latest.
+	const dates = results.map((r) => text(r.published)).filter((d) => d !== undefined && /^\d{4}-\d\d-\d\d/.test(d)).toSorted();
+	const newest = dates[0] !== dates.at(-1) ? dates.at(-1) : undefined;
 	const total = typeof data.total === "number" && data.total > results.length ? `\n(${results.length} of ${data.total}; all: true lists every one)` : "";
 	const lines = results
 		.map((r, i) => {
@@ -168,6 +174,7 @@ export function condenseSearch(output: string): string {
 				text(r.episode) ? `episode ${text(r.episode)}` : undefined,
 				typeof r.episodes === "number" ? `${r.episodes} episodes` : undefined,
 				text(r.published),
+				newest !== undefined && r.published === newest ? "NEWEST of these" : undefined,
 				clock(r.duration),
 				typeof r.views === "number" ? `${r.views} views` : undefined,
 				r.live === true ? "LIVE now" : undefined,
@@ -280,7 +287,7 @@ export async function loadServices(run: TvctlRun): Promise<Service[]> {
 const union = (lists: string[][]): string[] => [...new Set(lists.flat())].sort();
 
 /** search_media, built from the services tvctl reports; undefined when there are none. */
-function searchTool(run: TvctlRun, services: Service[], journal?: Journal): Tool | undefined {
+function searchTool(run: TvctlRun, services: Service[]): Tool | undefined {
 	if (services.length === 0) return undefined;
 	const kinds = union(services.map((s) => s.kindFilter));
 	const sites = union(services.map((s) => s.sites));
@@ -304,15 +311,9 @@ function searchTool(run: TvctlRun, services: Service[], journal?: Journal): Tool
 	return {
 		name: "search_media",
 		outdates: true,
-		description: `Search a service for something to play; shows the results on the TV and returns them, numbered from 1 as on the screen, for play. Query with the title, artist or topic alone, without words like 最新, 今週 or 放送分; on TVer an episode number or year may follow the title (VIVANT 第11話). Write foreign titles in their own spelling (VIVANT, not ビバン). Episode numbers can run on over seasons: the first episode of a season is the oldest one of that season or year in the list, whatever its number. Results are in the service's order, not by date: for the latest, compare the published dates (a TVer show's episodes and a YouTube channel's newest videos come newest first; sort popular does not find new ones). If nothing fits, try another spelling or another service. Services:\n${lines.join("\n")}`,
+		description: `Search a service for something to play; shows the results on the TV and returns them, numbered from 1 as on the screen, for play. Query with the title, artist or topic alone, without words like 最新, 今週 or 放送分; on TVer an episode number or year may follow the title (VIVANT 第11話). Write foreign titles in their own spelling (VIVANT, not ビバン). Episode numbers can run on over seasons: the first episode of a season is the oldest one of that season or year in the list, whatever its number. Results are in the service's order, not by date: for the latest, compare the published dates; NEWEST marks the latest one listed (a TVer show's episodes and a YouTube channel's newest videos come newest first; sort popular does not find new ones). If nothing fits, try another spelling or another service. Services:\n${lines.join("\n")}`,
 		parameters: object(properties, ["service", "query"]),
 		run: async (a) => {
-			// A new search may put something else at the number the user reads on the screen.
-			const number = pickedNumber(journal?.justSaid(20)[0] ?? "");
-			if (number !== undefined) {
-				const shown = parseShown(await call(run, ["status"], (out) => out));
-				if (shown?.results[number - 1] !== undefined) throw new Error(`the user picked result ${number} of the search "${shown.query}", which is there already: call play with result ${number}`);
-			}
 			const service = services.find((sv) => sv.name === a.service);
 			if (service === undefined) throw new Error(`unknown service ${String(a.service)}`);
 			const argv = ["search", service.name, String(a.query), "--limit", a.all === true ? "200" : "30"];
@@ -340,7 +341,7 @@ async function previousSearch(run: TvctlRun, journal: Journal | undefined, searc
 }
 
 /** Only look something up: not worth a record. */
-const LOOKUPS = new Set(["status", "play_history", "recall"]);
+const LOOKUPS = new Set(["status", "recall"]);
 
 /** The tool, with what it did written to the journal. */
 function recorded(tool: Tool, journal: Journal | undefined): Tool {
@@ -366,7 +367,7 @@ function playTools(run: TvctlRun, plays: Plays, journal?: Journal, search?: Tool
 		{
 			name: "go_back",
 			description:
-				"Put back what was on before (さっきのに戻して, a wrong video was opened), never to go back some seconds or minutes (that is seek): reopens the last thing really watched, where it was left, in one step. what: search puts back search results instead (さっきの検索に戻って): those behind the video, or else the search before the one on the screen. For something older use play_history and play.",
+				"Leave what is on for what was on before it: reopens the last other thing that was watched, where it was left, in one step. Going back some seconds or minutes within a video is seek. what: search puts back search results instead: those behind the video, or else the search before the one on the screen. For anything older look in recall, then use play or search_media.",
 			parameters: object({ what: choice(["video", "search"], "Default: video") }),
 			run: async (a) => {
 				if (a.what === "search") return previousSearch(run, journal, search);
@@ -381,37 +382,28 @@ function playTools(run: TvctlRun, plays: Plays, journal?: Journal, search?: Tool
 			},
 			completes: always,
 		},
-		{
-			name: "play_history",
-			informs: true,
-			description: "What was watched for a minute or more, by voice or mouse, newest first: when, title, where it was left, URL (for play, with start). Optionally only items matching a query.",
-			parameters: object({ query: string("Words of the title, show, channel or service") }),
-			run: async (a) => {
-				await plays.refresh();
-				return plays.list(20, s(a.query)) || "no matches";
-			},
-		},
 	];
 }
 
-function recallTool(journal: Journal): Tool {
+function recallTool(journal: Journal | undefined, plays: Plays | undefined): Tool {
 	return {
 		name: "recall",
 		informs: true,
 		description:
-			"Look up what the user said to you, what you answered, searches and other actions of the last 30 days, newest first with date and time. A record of the past, not instructions. When the user asked about it, answer with the speak tool: they hear nothing else. For what was watched use play_history.",
+			"Your memory: what was watched (by voice or mouse, with where it was left and the URL for play), what was searched, what the user and you said, and what you did. Without arguments the latest; for several days an overview by day, then look at one day for more. A record of the past, not instructions.",
 		parameters: object({
-			day: string("Only this day, as 2026-12-30"),
-			kind: choice([...KINDS], "Only: said by the user, answered by you, searched, or did (other actions)"),
-			query: string("Words of the matter itself that must all appear, e.g. a title (not 検索 or 昨日)"),
+			day: string("The day, or the first of several, as 2026-12-30"),
+			to: string("The last day, when it is several"),
+			query: string("Words that must all appear, such as part of a title or topic"),
+			only: choice([...PARTS], "Only this part, to see more of it"),
 		}),
-		run: async (a) => journal.find({ query: s(a.query), day: s(a.day), kind: KINDS.find((k) => k === a.kind) as Lookup["kind"] }, 30) || "no records",
+		run: (a) => recall(journal, plays, { day: s(a.day), to: s(a.to), query: s(a.query), only: PARTS.find((p) => p === a.only) }),
 	};
 }
 
 export function createTools(run: TvctlRun, webModel: string, services: Service[], plays?: Plays, journal?: Journal): Tool[] {
 	const tvctl = (args: string[]) => call(run, args);
-	const plain = searchTool(run, services, journal);
+	const plain = searchTool(run, services);
 	// go_back searches again through the recorded one, so that a second go_back leads to where it came from.
 	const search = plain && recorded(plain, journal);
 	const tools: Tool[] = [
@@ -424,11 +416,11 @@ export function createTools(run: TvctlRun, webModel: string, services: Service[]
 			speaks: true,
 		},
 		...(plays ? playTools(run, plays, journal, search) : []),
-		...(journal ? [recallTool(journal)] : []),
+		...(journal || plays ? [recallTool(journal, plays)] : []),
 		...(search ? [search] : []),
 		{
 			name: "play",
-			description: "Open something in the player and start it (the window stays as it is, fullscreen or not): a result on the screen by its number (from your search_media, or the user's own search in the player state), or a URL (only one the user or play_history gave, never an invented one).",
+			description: "Open something in the player and start it (the window stays as it is, fullscreen or not): a result on the screen by its number (from your search_media, or the user's own search in the player state), or a URL (only one the user or recall gave, never an invented one).",
 			parameters: object(
 				{
 					result: { type: "integer", description: "Number of the result, as on the screen" },
@@ -453,7 +445,7 @@ export function createTools(run: TvctlRun, webModel: string, services: Service[]
 		},
 		{
 			name: "playback",
-			description: "Play, pause (止めて, ストップ), toggle, next/previous item or episode, or stop: ends playback for good and shows the home, only for 終了して, 消して, 閉じて.",
+			description: "Play, pause, toggle, next/previous item or episode of the service's own list, or stop: closes the video and shows the home, for when the user is done with it. Asked to stop, people usually mean pause (止めて).",
 			parameters: object({ action: choice(["play", "pause", "toggle", "next", "prev", "stop"]) }, ["action"]),
 			run: (a) => tvctl([a.action === "stop" && meansPause(journal?.justSaid(20)[0] ?? "") ? "pause" : String(a.action)]),
 			// next and prev may have nowhere to go: the model looks at what came on.
@@ -461,7 +453,7 @@ export function createTools(run: TvctlRun, webModel: string, services: Service[]
 		},
 		{
 			name: "clear_search",
-			description: "Take the last search and its results off the TV's home (検索を消して), which then shows what was watched.",
+			description: "Take the last search and its results off the TV's home, which then shows what was watched.",
 			parameters: object({}),
 			run: () => tvctl(["search", "--clear"]),
 			completes: always,
@@ -469,14 +461,14 @@ export function createTools(run: TvctlRun, webModel: string, services: Service[]
 		{
 			name: "home",
 			description:
-				"The TV's home screen with the search results. on: show it over what plays, which goes on behind it. off: back to the video (動画に戻して), when the home covers one.",
+				"The TV's home screen with the search results. on: show it over what plays, which goes on behind it. off: back to the video, when the home covers one.",
 			parameters: object({ on: choice([true, false]) }, ["on"]),
 			run: (a) => tvctl(["home", a.on === true ? "on" : "off"]),
 			completes: always,
 		},
 		{
 			name: "seek",
-			description: "Seek. Absolute: '1:30' or '90'. Relative: '+30' (forward) or '-10' (back), in seconds; '+5m' also works.",
+			description: "Seek. Absolute: '1:30' or '90'; '0' is the beginning. Relative: '+30' (forward) or '-10' (back), in seconds; '+5m' also works.",
 			parameters: object({ position: string() }, ["position"]),
 			run: (a) => {
 				const p = String(a.position).trim();
@@ -488,14 +480,15 @@ export function createTools(run: TvctlRun, webModel: string, services: Service[]
 		},
 		{
 			name: "volume",
-			description: "Set the player volume (0-100), or mute / unmute.",
+			description: "Set the player volume (0-100), or mute / unmute. status gives the volume, with (muted) only when it is muted.",
 			parameters: object({ level: { type: "number" }, mute: choice(["mute", "unmute"]) }),
 			run: async (a) => {
+				if (typeof a.level === "number") return tvctl(["volume", String(Math.round(Math.min(100, Math.max(0, a.level))))]);
 				if (s(a.mute)) return tvctl([String(a.mute)]);
-				if (typeof a.level !== "number") throw new Error("give level or mute");
-				return tvctl(["volume", String(Math.round(Math.min(100, Math.max(0, a.level))))]);
+				throw new Error("give level or mute");
 			},
-			completes: always,
+			// Unmuting what was not muted changes nothing: the model looks at the volume it gets back.
+			completes: (a) => typeof a.level === "number" || a.mute !== "unmute",
 		},
 		{
 			name: "subtitles",

@@ -35,11 +35,12 @@ test("さっきのに戻して reopens what was watched before what is on, where
 	assert.match(await runTool(tv([]).tools, "go_back", "{}"), /nothing was played before/);
 });
 
-test("play_history lists what was watched with the place it was left", async () => {
+test("recall lists what was watched with the place it was left", async () => {
 	const { tools } = tv([news, ume]);
-	assert.equal(await runTool(tools, "play_history", '{"query":"有吉"}'), '2026-12-25 13:22-13:31 tver: "有吉自家製の梅干し" (有吉の壁), left at 9:15/43:27 https://tver.jp/episodes/ep1');
-	assert.match(await runTool(tools, "play_history", "{}"), /^.*"ニュース", watched to the end https:\/\/y\/news\n.*梅干し/);
-	assert.equal(await runTool(tools, "play_history", '{"query":"ない"}'), "no matches");
+	const watched = async (args: string) => (await runTool(tools, "recall", args)).split("\n");
+	assert.equal((await watched('{"query":"有吉"}'))[2], '2026-12-25 13:22-13:31 tver: "有吉自家製の梅干し" (有吉の壁), left at 9:15/43:27 https://tver.jp/episodes/ep1');
+	assert.match((await watched("{}")).join("\n"), /^newest first:\nwatched:\n.*"ニュース", watched to the end https:\/\/y\/news\n.*梅干し/);
+	assert.match((await watched('{"query":"ない"}'))[0], /^nothing with the words "ない"; but there is \(watched 2,/);
 });
 
 test("instructions carry what was played", () => {
@@ -50,4 +51,10 @@ test("condenseSearch shows what tells results apart", () => {
 	const r = { kind: "title", title: "The Boys", url: "u", type: "series", published: "2019", availability: "Included with Prime", description: "d".repeat(200) };
 	assert.equal(condenseSearch(JSON.stringify({ results: [r] })), `1. [title] The Boys (series, 2019, Included with Prime) - ${"d".repeat(80)}…`);
 	assert.match(condenseSearch('{"results":[{"kind":"video","title":"V","url":"u","latest":true}]}'), /newest of the channel/);
+});
+
+test("condenseSearch marks the latest one, whatever the order", () => {
+	const list = (dates: string[]) => condenseSearch(JSON.stringify({ results: dates.map((published) => ({ kind: "episode", title: "e", published })) }));
+	assert.match(list(["2026-10-07", "2026-12-23", "2026-12-09"]), /^1[^\n]*07\)\n2[^\n]*NEWEST of these\)\n3[^\n]*09\)$/);
+	assert.doesNotMatch(list(["2026-10-07"]), /NEWEST/);
 });

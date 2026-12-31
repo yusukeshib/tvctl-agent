@@ -159,7 +159,7 @@ test("the player state tells of the home and its results", async () => {
 	assert.equal(await state({ home: false, service: "youtube", player, search }), 'youtube: "News"; playing; volume 30; subtitles off');
 	assert.equal(
 		await state({ home: true, service: "youtube", player, search }),
-		'youtube: "News"; playing; volume 30; subtitles off; the home covers the video, which plays on; on the home: search "VIVANT" on tver: 1. t1 2. t2 3. t3 4. t4 5. t5 6. t6 7. t7 8. t8 9. t9 10. t10 ... 12',
+		'youtube: "News"; playing; volume 30; subtitles off; the home covers the video, which plays on; on the home, for play by number: search "VIVANT" on tver: 1. t1 2. t2 3. t3 4. t4 5. t5 6. t6 7. t7 8. t8 9. t9 10. t10 ... 12',
 	);
 	assert.match(await state({ home: true, player: null, open_error: "not logged in", search: { ...search, results: [], error: "boom" } }), /open failed: not logged in; search "VIVANT" on tver failed: boom/);
 });

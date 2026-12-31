@@ -43,24 +43,27 @@ While the agent speaks, `tvctl duck` lowers the player (`speech.duck_level`).
 Every answer sends the whole session to the model again: the instructions, the tools and the conversation. To
 keep that small, a session starts with an empty conversation and only this about the past:
 
-- the last things watched, from `tvctl recent` (`plays.ts`): title, URL and where each was left. `play_history`
-  lists more, and `go_back` reopens the last thing really watched, where it was left.
+- the last things watched, from `tvctl recent` (`plays.ts`): title, URL and where each was left. `go_back`
+  reopens the last thing really watched, where it was left.
 - the last searches, from the journal, so that "さっきの検索に戻って" works: `go_back` shows the results behind the
   video, or does the search before the shown one again.
 
 The journal (`~/Library/Application Support/tvctl-agent/journal.jsonl`, `journal.ts`) records what you said to the
 agent, what it answered and what it did, for 30 days; ignored turns are not in it. The program writes it, not the
-model, and nothing said is in a new session's instructions: the model looks it up with `recall` when you ask about
-the past. So the agent cannot make itself a lasting rule. (It once saved "react only when called by name", and then
+model, and nothing said is in a new session's instructions: the model looks it up with `recall`, which
+shows what was watched, searched, said and done together (`recall.ts`): for some days with much in them an overview
+by day, and when nothing is found, what there is instead. So the agent cannot make itself a lasting rule. (It once saved "react only when called by name", and then
 answered nobody for hours, restarts included.) Lasting wishes go into `instructions` in the config file; what you
 say about how to behave holds until the session ends.
 
 `go_back` is refused when the last words name a time ("10秒戻って") or do not ask to go back at all: the model
 sometimes took those for it and opened an earlier video.
 
-In the same way "止めて" pauses even when the model chose to stop, "3番" plays what is on the screen instead of
-searching again, and a question about the past must be looked up. An answer that was looked up but only written is
-spoken all the same.
+In the same way "止めて" pauses even when the model chose to stop. These two are the only words the program itself
+acts on. Everything else is the model's judgment: the instructions tell it how things work and a few principles,
+not what to do for which phrase, and the tools answer with what helps to decide the next step.
+
+An answer that was looked up but only written is spoken all the same.
 
 `play` goes on where something was left, unless you ask for the beginning.
 
