@@ -6,7 +6,7 @@
 // for without need.
 import { Diagnostics } from "./diagnostics.ts";
 import { openaiKey } from "./openai.ts";
-import { wireJson } from "./text.ts";
+import { clip, wireJson } from "./text.ts";
 import { completed, runTool, type Tool } from "./tools.ts";
 import { asksAboutPast, isRequest, judgeUtterance } from "./utterance.ts";
 
@@ -70,6 +70,12 @@ export function rateLimitWait(details: unknown): number | undefined {
 	return Math.min(Math.ceil(ms) + 200, 20_000);
 }
 
+/** The text a response wrote. */
+function written(output: OutputItem[] = []): string {
+	const parts = output.flatMap((item) => (item as { content?: { type?: string; text?: string }[] }).content ?? []);
+	return parts.map((p) => p.text ?? "").join("").trim();
+}
+
 export class Realtime {
 	private readonly options: RealtimeOptions;
 	private readonly speaker: Speaker | undefined;
@@ -88,6 +94,8 @@ export class Realtime {
 	private pending = false;
 	/** The next response must call a tool: a question about the past is not left without an answer. */
 	private mustLook = false;
+	/** The last response only looked something up: what the model writes next is the answer. */
+	private lookedUp = false;
 	/** What the next response says aloud (the `speak` tool). */
 	private speech: string | undefined;
 	/** What the running response says aloud, kept for a retry. */
@@ -161,6 +169,7 @@ export class Realtime {
 		this.phase = "idle";
 		this.pending = false;
 		this.mustLook = false;
+		this.lookedUp = false;
 		this.speech = undefined;
 		this.speaking = undefined;
 		this.refused = 0;
@@ -404,7 +413,12 @@ export class Realtime {
 	private async finish(response: { status?: string; output?: OutputItem[] }): Promise<void> {
 		const session = this.session;
 		const calls = (response.output ?? []).filter((item) => item.type === "function_call");
+		const lookedUp = this.lookedUp;
+		this.lookedUp = false;
 		if (calls.length === 0) {
+			const answer = response.status === "completed" ? written(response.output) : "";
+			// Written is not heard: an answer it looked up is said, also when the model forgot the speak tool.
+			if (lookedUp && answer !== "") return this.sayWritten(answer);
 			this.settled(response.status !== "cancelled");
 			return;
 		}
@@ -429,11 +443,29 @@ export class Realtime {
 			}
 			this.send({ type: "conversation.item.create", item });
 		}
+		this.lookedUp = calls.every((call) => this.options.tools.find((t) => t.name === call.name)?.informs === true);
 		if (done) {
 			this.settled(true);
 			return;
 		}
 		// The continuation goes through the same path as a turn: fresh player state, pending turns included.
+		this.phase = "idle";
+		void this.respond();
+	}
+
+	/** Says a written answer through the speak tool, as if the model had called it. */
+	private async sayWritten(answer: string): Promise<void> {
+		const session = this.session;
+		const speak = this.options.tools.find((t) => t.speaks);
+		if (speak === undefined) return this.settled(true);
+		this.phase = "tools";
+		const args = JSON.stringify({ text: clip(answer, 200) });
+		const started = performance.now();
+		const output = await runTool(this.options.tools, speak.name, args);
+		if (session !== this.session) return;
+		this.diag.tool(speak.name, args, output, performance.now() - started);
+		if (this.options.text || output.startsWith("error:")) return this.settled(true);
+		this.speech = output;
 		this.phase = "idle";
 		void this.respond();
 	}

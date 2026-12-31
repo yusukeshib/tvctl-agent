@@ -59,7 +59,8 @@ say about how to behave holds until the session ends.
 sometimes took those for it and opened an earlier video.
 
 In the same way "止めて" pauses even when the model chose to stop, "3番" plays what is on the screen instead of
-searching again, and a question about the past must be looked up.
+searching again, and a question about the past must be looked up. An answer that was looked up but only written is
+spoken all the same.
 
 `play` goes on where something was left, unless you ask for the beginning.
 

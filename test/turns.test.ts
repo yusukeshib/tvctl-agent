@@ -404,3 +404,38 @@ test("a question about the past must look something up, other turns are free to 
 	assert.deepEqual(s.sent.at(-1)?.response, { output_modalities: ["text"] });
 	s.rt.close();
 });
+
+test("an answer that was looked up and only written is said; other writing stays silent", async () => {
+	const tools: Tool[] = [
+		{ name: "recall", description: "", parameters: {}, informs: true, run: async () => "x" },
+		{ name: "next", description: "", parameters: {}, run: async () => "x" },
+		{ name: "speak", description: "", parameters: {}, speaks: true, run: async (a) => String(a.text) },
+	];
+	const s = session(() => "x", tools);
+	const text = (t: string) => [{ type: "message", content: [{ type: "output_text", text: t }] }];
+	const done = async (output: object[], status = "completed") => {
+		s.handle({ type: "response.done", response: { id: "r", status, output } });
+		await tick(6);
+	};
+	const call = (name: string) => [...text("確認するね"), { type: "function_call", name, call_id: "c", arguments: "{}" }];
+	const spoken = () => s.sent.filter((e) => /Say exactly/.test(String((e.response as { instructions?: string } | undefined)?.instructions))).length;
+	const ask = async (name: string) => {
+		s.handle(turn("u", "これ何?"));
+		await tick();
+		await done(call(name));
+	};
+	await ask("recall");
+	await done(text("キューバのニュースだよ"));
+	assert.match((s.sent.at(-1)?.response as { instructions: string }).instructions, /キューバのニュースだよ/);
+	await done(text("キューバのニュースだよ")); // the spoken response itself
+	assert.equal(spoken(), 1);
+	await ask("next");
+	await done(text("次にしたよ"));
+	await ask("recall");
+	await done(text("途中"), "cancelled");
+	s.handle(turn("u", "黙って"));
+	await tick();
+	await done(text("了解"));
+	assert.equal(spoken(), 1);
+	s.rt.close();
+});
