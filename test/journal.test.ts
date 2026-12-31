@@ -93,14 +93,34 @@ test("recall finds what was said and done, also after a restart, and half a line
 	appendFileSync(path, '{"t":1,"ki');
 	const later = tv(path);
 	later.journal.said("キューバのこと聞いたっけ?");
-	const lines = (await later.use("recall", { query: "キューバ" })).split("\n");
-	assert.equal(lines.length, 2);
-	assert.match(lines[0], /^\d{4}-\d\d-\d\d \d\d:\d\d you did: search_media .*キューバ/);
-	assert.match(lines[1], /the user said: "キューバのニュースある\?"$/);
-	const day = lines[0].slice(0, 10);
-	assert.match(await later.use("recall", { day, kind: "searched" }), /^\S+ \S+ you did: search_media [^\n]*$/);
-	assert.match(await later.use("recall", { day, kind: "searched", query: "検索" }), /^nothing with these words; without them:\n.*キューバ/);
-	assert.equal(await later.use("recall", { day: "2020-01-01" }), "no records");
+	const found = await later.use("recall", { query: "キューバ" });
+	assert.match(found, /^newest first:\nsearched:\n\d{4}-\d\d-\d\d \d\d:\d\d youtube: "キューバ" -> .*\nconversation:\n\S+ \S+ user: キューバのニュースある\?\nRecords begin: watched never, the rest \S+\.$/);
+	assert.match(await later.use("recall", { day: "2020-01-01" }), /^2020-01-01: nothing was watched, searched or said\. Records begin: .* Days with records: \d{4}-/);
+});
+
+test("recall: a day shows all parts, an empty part or word shows what there is, several days an overview", async () => {
+	const path = file();
+	const at = (iso: string) => Date.parse(`${iso}-05:00`);
+	const said = (iso: string, text: string) => JSON.stringify({ t: at(iso), kind: "said", text });
+	writeFileSync(path, [said("2026-12-29T20:00:00", "京都の旅館で露天風呂があるとこ知ってる?"), said("2026-12-30T21:00:00", "止めて"), JSON.stringify({ t: at("2026-12-30T21:01:00"), kind: "did", tool: "seek", args: { position: "-10" }, result: "ok" }), ""].join("\n"));
+	const t = tv(path, [{ url: "https://x/a", service: "tver", title: "有吉の壁", finished: true, started: at("2026-12-30T19:00:00") / 1000, until: at("2026-12-30T20:00:00") / 1000 }]);
+	t.journal.said("昨日何見た?");
+	const day = await t.use("recall", { day: "2026-12-30" });
+	assert.match(day, /^2026-12-30.*, newest first:\nwatched:\n.*有吉の壁.*https:\/\/x\/a\nconversation:\n.*止めて\nactions: 1 \(only/);
+	assert.match(await t.use("recall", { day: "2026-12-30", only: "searched" }), /^nothing with "searched"; but there is \(watched 1, searched 0, conversation 1, actions 1\):\nwatched:\n.*有吉の壁/);
+	assert.match(await t.use("recall", { day: "2026-12-30", query: "京都" }), /^nothing with the words "京都"; but there is .*\nwatched:/);
+	t.journal.said("ダイビングできるかな");
+	t.journal.answered("カリブ海側が有名だよ");
+	t.journal.said("なんて答えたっけ");
+	assert.match(await t.use("recall", { query: "ダイビング" }), /you: カリブ海側/);
+	assert.match(await t.use("recall", { day: "2026-12-29", to: "2026-12-30" }), /newest first:\nwatched:\n.*https[^]*京都の旅館/);
+	// Too much for one answer: by day.
+	for (let i = 0; i < 31; i++) appendFileSync(path, `${said("2026-12-30T22:00:00", "はい")}\n`);
+	const long = tv(path, [{ url: "https://x/a", service: "tver", title: "有吉の壁", finished: true, started: at("2026-12-30T19:00:00") / 1000, until: at("2026-12-30T20:00:00") / 1000 }]);
+	const days = await long.use("recall", { day: "2026-12-29", to: "2026-12-30" });
+	assert.match(days, /by day, newest first .*\n2026-12-30 Wed \(watched 1, .*\n  watched: 有吉の壁\n  user said: 止めて \/ はい\n2026-12-29 Tue .*\n  user said: 京都の旅館/);
+	assert.doesNotMatch(days, /https/);
+	assert.doesNotMatch(await t.use("recall"), /なんて答えたっけ/);
 });
 
 test("entries older than 30 days are forgotten, also in the file", () => {
@@ -108,7 +128,7 @@ test("entries older than 30 days are forgotten, also in the file", () => {
 	const day = 24 * 60 * 60_000;
 	const line = (days: number, text: string) => `${JSON.stringify({ t: Date.now() - days * day, kind: "answered", text })}\n`;
 	writeFileSync(path, line(31, "old") + line(29, "new"));
-	assert.match(new Journal(path).find({}, 10), /^\S+ \S+ you said: "new"$/);
+	assert.deepEqual(new Journal(path).all().map((e) => e.kind === "answered" && e.text), ["new"]);
 	assert.doesNotMatch(readFileSync(path, "utf8"), /old/);
 });
 
@@ -116,16 +136,16 @@ test("an unreadable journal is reported, left alone, and does not stop the agent
 	const problems: string[] = [];
 	const journal = new Journal(mkdtempSync(join(tmpdir(), "journal-")), (m) => problems.push(m));
 	journal.answered("止めたよ");
-	assert.match(journal.find({ query: "止めた" }, 1), /止めたよ/);
+	assert.equal(journal.all().length, 1);
 	assert.equal(problems.length, 1);
 });
 
 test("going back in time never opens another video", async () => {
-	for (const said of [["10秒戻って"], ["あと10秒戻って。"], ["一分戻って。"], ["ちょっと戻して"], ["一歩戻って。"], ["プ戻ってって言ってんねんで。何を戻してんの?", "なんで?", "一分戻って。"]]) {
+	for (const said of [["さっきのシーンもう一回見たい"], ["10秒戻って"], ["あと10秒戻って。"], ["一分戻って。"], ["ちょっと戻して"], ["一歩戻って。"], ["プ戻ってって言ってんねんで。何を戻してんの?", "なんで?", "一分戻って。"]]) {
 		assert.match(notGoingBack(said) ?? "", /seek/, said[0]);
 	}
 	for (const said of [["OK。", "私はどうするの?"], ["わあ。"], ["デイ10の再生して。"]]) assert.match(notGoingBack(said) ?? "", /did not ask/, said[0]);
-	for (const said of [["戻して。"], ["さっきのに戻して。"], ["ちょっとさっきのに戻して。"], ["見てたのに今の動画。", "止め、変えた?戻して。"], ["さっきの動画に戻して", "10秒戻って"], []]) {
+	for (const said of [["戻して。"], ["さっきのに戻して。"], ["ちょっとさっきのに戻して。"], ["見てたのに今の動画。", "止め、変えた?戻して。"], ["さっきの動画に戻して", "10秒戻って"], ["これじゃなくて前見てたほう。"], ["元に戻して"], []]) {
 		assert.equal(notGoingBack(said), undefined, said[0]);
 	}
 	const t = tv(file(), [{ url: "https://x/old", service: "tver", title: "old", finished: false, started: 1, until: 2 }]);
@@ -134,12 +154,8 @@ test("going back in time never opens another video", async () => {
 	assert.equal(t.calls.some((c) => c[0] === "open"), false);
 });
 
-test("a number picks from the screen instead of searching again, and 止めて pauses", async () => {
+test("止めて pauses, also when the model chose to stop", async () => {
 	const t = tv();
-	await t.use("search_media", { service: "youtube", query: "しげ旅" });
-	t.journal.said("1番再生して");
-	assert.match(await t.use("search_media", { service: "youtube", query: "しげ旅" }), /^error: .*call play with result 1/);
-	assert.equal(t.searches().length, 1);
 	t.journal.said("止めて");
 	await t.use("playback", { action: "stop" });
 	assert.deepEqual(t.calls.at(-1), ["pause"]);

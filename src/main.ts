@@ -75,7 +75,7 @@ const tools = createTools(tvctl, config.webSearchModel, services, plays, journal
 const serviceNames = services.map((s) => s.name);
 const options = {
 	...config.realtime,
-	instructions: () => buildInstructions({ plays: plays.list(5), searches: journal.recentSearches(3), extra: config.instructions, services: serviceNames }),
+	instructions: () => buildInstructions({ plays: plays.list(5), searches: journal.recentSearches(3), since: journal.since(), extra: config.instructions, services: serviceNames }),
 	onHeard: (text: string) => {
 		words = text.trim();
 		journal.said(text);

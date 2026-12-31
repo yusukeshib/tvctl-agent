@@ -13,6 +13,13 @@ export function wireJson(value: unknown): string {
 
 export const clip = (text: string, chars: number): string => (text.length > chars ? `${cut(text, chars)}…` : text);
 
+/** What "yesterday" and "last week" are: models are poor at counting days. Weeks begin on Monday. */
+export function calendar(now: Date): string {
+	const day = (back: number) => stamp(new Date(now.getFullYear(), now.getMonth(), now.getDate() - back, 12)).slice(0, 10);
+	const monday = (now.getDay() + 6) % 7;
+	return `Today is ${day(0)}, yesterday was ${day(1)}, the day before ${day(2)}. This week began on ${day(monday)}; last week was ${day(monday + 7)} to ${day(monday + 1)}.`;
+}
+
 /** Local date and time to the minute: the user speaks of "yesterday" in local time. */
 export function stamp(d: Date): string {
 	const two = (n: number) => String(n).padStart(2, "0");

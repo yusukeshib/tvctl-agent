@@ -56,11 +56,13 @@ export function judgeUtterance(transcript: string, language: string): Verdict {
 }
 
 /** Going back, as asked for in words. */
-const back = /戻|もど|さっき|前の|違う|ちゃう|それじゃな|\b(back|previous|return)\b/iu;
+const back = /戻|もど|さっき|前の|前に|前見|見てた|観てた|違う|ちゃう|間違|(それ|これ|あれ)じゃ(な|ね)|\b(back|previous|return)\b/iu;
 /** What to go back to is named. */
-const thing = /さっき|前の|動画|番組|映画|ドラマ|曲|やつ|見てた|観てた|チャンネル|検索|YouTube|TVer|Netflix|Spotify/iu;
+const thing = /さっき|前の|前に|前見|動画|番組|映画|ドラマ|曲|やつ|見てた|観てた|チャンネル|検索|YouTube|TVer|Netflix|Spotify/iu;
 /** How far back within what is on. */
 const amount = /(\d+|[一二三四五六七八九十]+|数|何)\s*(秒|分|時間)|一歩|ちょっと|ちょい|少し|\b(seconds?|minutes?)\b/iu;
+/** A place within what is on. */
+const scene = /シーン|場面|くだり|(今|さっき)の(とこ|ところ|部分)/u;
 
 /**
  * Why the user's last words (newest first) do not ask for another video, if they do not. The model now and then
@@ -70,6 +72,7 @@ export function notGoingBack(recent: string[]): string | undefined {
 	if (recent.length === 0) return undefined;
 	const words = recent.map((w) => w.normalize("NFKC"));
 	const asked = words.find((w) => back.test(w));
+	if (scene.test(words[0])) return "the user wants to see a scene of what is on again; use seek with a negative position, such as -30";
 	if (asked === undefined) return "the user did not ask to go back; leave what is on";
 	if (!thing.test(asked) && words.some((w) => back.test(w) && amount.test(w))) {
 		return "the user wants to go back in time within what is on; use seek with a negative position (without a number: -10)";
@@ -80,25 +83,4 @@ export function notGoingBack(recent: string[]): string | undefined {
 /** "止めて" is the pause button; ending playback takes other words (終了して, 消して, 閉じて, やめて). */
 export function meansPause(words: string): boolean {
 	return /止め|とめて|止まっ|止まれ|ストップ/u.test(words) && !/終|消し|消せ|閉じ|やめ|完全/u.test(words);
-}
-
-const digits = "一二三四五六七八九";
-function numeral(text: string): number {
-	if (/^\d+$/.test(text)) return Number(text);
-	const [tens, ones] = text.includes("十") ? text.split("十") : ["", text];
-	const ten = text.includes("十") ? (tens === "" ? 1 : digits.indexOf(tens) + 1) : 0;
-	return ten * 10 + (ones === "" ? 0 : digits.indexOf(ones) + 1);
-}
-
-/** The number, when all the user said is to take a result by it: "3番", "三番再生して", "じゃあ3番目のやつで". */
-export function pickedNumber(words: string): number | undefined {
-	const said = /^(?:じゃあ|じゃ|えっと|あの|うん)?(\d+|[一二三四五六七八九]?十[一二三四五六七八九]?|[一二三四五六七八九])番目?(?:の)?(?:やつ|動画)?(?:を|で|が)?(?:再生|見せ|見る|見たい|流し|かけ|開い|お願い|いい)?(?:して|て|します|ください)?$/u.exec(
-		words.normalize("NFKC").replace(/[\s\p{P}]/gu, ""),
-	);
-	return said ? numeral(said[1]) : undefined;
-}
-
-/** A question about what was done or said before: it takes a look at the records, never silence. */
-export function asksAboutPast(words: string): boolean {
-	return /昨日|一昨日|おととい|前に|この前|こないだ|さっき|先週|今日|今朝/u.test(words) && /覚えて|っけ|(何|なに|なん|どれ|どの|いつ).*(検索|探し|見た|見て|観た|聞い|言っ|頼ん|話し|再生|やった)/u.test(words);
 }

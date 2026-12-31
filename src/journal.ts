@@ -26,15 +26,6 @@ function parse(line: string): Entry[] {
 	return [];
 }
 
-const describe = (e: Entry): string => {
-	if (e.kind === "did") return `you did: ${e.tool} ${JSON.stringify(e.args)} -> ${e.result}`;
-	return `${e.kind === "said" ? "the user" : "you"} said: "${e.text}"`;
-};
-
-export const KINDS = ["said", "answered", "searched", "did"] as const;
-export type Lookup = { query?: string; /** YYYY-MM-DD */ day?: string; kind?: (typeof KINDS)[number] };
-const kindOf = (e: Entry): (typeof KINDS)[number] => (e.kind === "did" && e.tool === "search_media" ? "searched" : e.kind);
-
 const searchKey = (args: Args) => `${String(args.service)} ${String(args.query).normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim()}`;
 
 export class Journal {
@@ -72,6 +63,16 @@ export class Journal {
 		this.add({ t: Date.now(), kind: "did", tool, args, result: clip(result.replace(/\s*\n\s*/g, " | "), 300) });
 	}
 
+	/** Oldest first. */
+	all(): readonly Entry[] {
+		return this.entries;
+	}
+
+	/** The day of the first entry. */
+	since(): string | undefined {
+		return this.entries.length > 0 ? stamp(new Date(this.entries[0].t)).slice(0, 10) : undefined;
+	}
+
 	/** What the user said in the last seconds, newest first. */
 	justSaid(seconds: number): string[] {
 		const since = Date.now() - seconds * 1000;
@@ -100,26 +101,6 @@ export class Journal {
 			.slice(0, limit)
 			.map((x) => `${stamp(new Date(x.t))} ${String(x.args.service)}: "${clip(String(x.args.query), 80)}"`)
 			.join("\n");
-	}
-
-	/**
-	 * Entries as lines, newest first, without the user's last words (the question itself). When the words are
-	 * in none of them, all that fit the rest: "no match" for a word nobody used would pass for "it never happened".
-	 */
-	find({ query = "", day, kind }: Lookup, limit: number): string {
-		const words = query.normalize("NFKC").toLowerCase().split(/\s+/).filter((w) => w !== "");
-		const question = this.entries.findLast((e) => e.kind === "said");
-		const lines = this.entries
-			.toReversed()
-			.filter((e) => e !== question && (kind === undefined || kindOf(e) === kind))
-			.map((e) => `${stamp(new Date(e.t))} ${describe(e)}`)
-			.filter((line) => day === undefined || line.startsWith(day));
-		const found = lines.filter((line) => {
-			const text = line.normalize("NFKC").toLowerCase();
-			return words.every((w) => text.includes(w));
-		});
-		if (found.length > 0 || lines.length === 0) return found.slice(0, limit).join("\n");
-		return `nothing with these words; without them:\n${lines.slice(0, limit).join("\n")}`;
 	}
 
 	private add(entry: Entry): void {
