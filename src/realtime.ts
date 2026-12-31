@@ -31,7 +31,7 @@ export type RealtimeOptions = {
 	language: string;
 	/** Most tokens of conversation a response is given; past it the server drops the oldest half. */
 	maxConversationTokens: number;
-	/** Session instructions, built when a session starts or the notes change. */
+	/** Session instructions, built when a session starts. */
 	instructions: () => string;
 	tools: Tool[];
 	/** Text only (tests): no audio in or out. */
@@ -401,7 +401,6 @@ export class Realtime {
 			return;
 		}
 		this.phase = "tools";
-		let refresh = false;
 		let done = true;
 		for (const call of calls) {
 			const tool = this.options.tools.find((t) => t.name === call.name);
@@ -414,7 +413,6 @@ export class Realtime {
 			}
 			if (!completed(tool, String(call.arguments ?? ""), output)) done = false;
 			this.diag.tool(String(call.name), String(call.arguments ?? ""), output, performance.now() - started);
-			if (!output.startsWith("error:") && tool?.changesInstructions) refresh = true;
 			const item: Record<string, unknown> = { type: "function_call_output", call_id: call.call_id, output };
 			if (tool?.outdates && !output.startsWith("error:")) {
 				this.outdate(tool.name);
@@ -423,8 +421,6 @@ export class Realtime {
 			}
 			this.send({ type: "conversation.item.create", item });
 		}
-		// Saved or deleted notes take effect in this session, not only after the next renewal.
-		if (refresh) this.send({ type: "session.update", session: { type: "realtime", instructions: this.options.instructions() } });
 		if (done) {
 			this.settled(true);
 			return;

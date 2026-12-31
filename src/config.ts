@@ -41,8 +41,8 @@ export type Config = {
 		keepDays: number;
 	};
 	paths: {
-		/** Lasting notes (the remember tool), in every session's instructions. */
-		notes: string;
+		/** What was said and done (journal.ts). */
+		journal: string;
 		tvctl: string;
 		voice: string;
 	};
@@ -110,7 +110,7 @@ export function parseConfig(text: string): Config {
 			keepDays: get(logs, "keep_days", "number", 14),
 		},
 		paths: {
-			notes: expand(get(paths, "notes", "string", "~/Library/Application Support/tvctl-agent/notes.txt")),
+			journal: expand(get(paths, "journal", "string", "~/Library/Application Support/tvctl-agent/journal.jsonl")),
 			tvctl: expand(get(paths, "tvctl", "string", "tvctl")),
 			voice: expand(get(paths, "voice", "string", join(repoRoot, "voice/.build/release/tvctl-voice"))),
 		},

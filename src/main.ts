@@ -8,11 +8,11 @@ import { promisify } from "node:util";
 import { defaultConfigPath, loadConfig } from "./config.ts";
 import { Diagnostics } from "./diagnostics.ts";
 import { buildInstructions } from "./instructions.ts";
+import { Journal } from "./journal.ts";
 import { log } from "./log.ts";
 import { openaiKey } from "./openai.ts";
 import { Plays } from "./plays.ts";
 import { Realtime } from "./realtime.ts";
-import { Notes } from "./notes.ts";
 import { createTools, execTvctl, isWatching, loadServices, playerState, type Service, type TvctlRun } from "./tools.ts";
 import { Trace } from "./trace.ts";
 
@@ -51,7 +51,7 @@ process.on("unhandledRejection", (error) => {
 // launchd starts without the shell's environment: read the key from the login shell.
 if (openaiKey() === undefined) diagnostics.note("main", "OPENAI_API_KEY not found");
 
-const notes = new Notes(config.paths.notes);
+const journal = new Journal(config.paths.journal, (message) => diagnostics.note("main", message));
 const once = flag("--text");
 const plainTvctl = execTvctl(config.paths.tvctl);
 // What the user said last. The TV's home shows it, with the search it led to: also with a second one
@@ -71,13 +71,14 @@ try {
 } catch (error) {
 	diagnostics.note("main", `no search: ${(error as Error).message}`);
 }
-const tools = createTools(tvctl, config.webSearchModel, services, notes, plays);
+const tools = createTools(tvctl, config.webSearchModel, services, plays, journal);
 const serviceNames = services.map((s) => s.name);
 const options = {
 	...config.realtime,
-	instructions: () => buildInstructions({ plays: plays.list(5), extra: config.instructions, notes: notes.list(), services: serviceNames }),
+	instructions: () => buildInstructions({ plays: plays.list(5), searches: journal.recentSearches(3), extra: config.instructions, services: serviceNames }),
 	onHeard: (text: string) => {
 		words = text.trim();
+		journal.said(text);
 		if (words !== "") void tellWords();
 	},
 	onAnswered: () => void refreshPlays(),

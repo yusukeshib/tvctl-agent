@@ -54,3 +54,25 @@ export function judgeUtterance(transcript: string, language: string): Verdict {
 	}
 	return { answer: true };
 }
+
+/** Going back, as asked for in words. */
+const back = /戻|もど|さっき|前の|違う|ちゃう|それじゃな|\b(back|previous|return)\b/iu;
+/** What to go back to is named. */
+const thing = /さっき|前の|動画|番組|映画|ドラマ|曲|やつ|見てた|観てた|チャンネル|検索|YouTube|TVer|Netflix|Spotify/iu;
+/** How far back within what is on. */
+const amount = /(\d+|[一二三四五六七八九十]+|数|何)\s*(秒|分|時間)|一歩|ちょっと|ちょい|少し|\b(seconds?|minutes?)\b/iu;
+
+/**
+ * Why the user's last words (newest first) do not ask for another video, if they do not. The model now and then
+ * takes "1分戻って" for "put back what was on before", or goes back unasked; that throws away what is being watched.
+ */
+export function notGoingBack(recent: string[]): string | undefined {
+	if (recent.length === 0) return undefined;
+	const words = recent.map((w) => w.normalize("NFKC"));
+	const asked = words.find((w) => back.test(w));
+	if (asked === undefined) return "the user did not ask to go back; leave what is on";
+	if (!thing.test(asked) && words.some((w) => back.test(w) && amount.test(w))) {
+		return "the user wants to go back in time within what is on; use seek with a negative position (without a number: -10)";
+	}
+	return undefined;
+}

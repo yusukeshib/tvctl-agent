@@ -44,6 +44,11 @@ export class Plays {
 		return this.items.find((p) => p.url !== current);
 	}
 
+	/** Where an item was left, if it was not watched to the end. */
+	leftAt(url: string): number | undefined {
+		return this.items.find((p) => p.url === url)?.start;
+	}
+
 	/** Items as lines, newest first. */
 	list(limit: number, query = ""): string {
 		const words = query.normalize("NFKC").toLowerCase().split(/\s+/).filter((w) => w !== "");

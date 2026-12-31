@@ -43,10 +43,22 @@ While the agent speaks, `tvctl duck` lowers the player (`speech.duck_level`).
 Every answer sends the whole session to the model again: the instructions, the tools and the conversation. To
 keep that small, a session starts with an empty conversation and only this about the past:
 
-- the notes: when you ask it to remember something lasting ("返事は最小限に"), the agent saves a line in
-  `~/Library/Application Support/tvctl-agent/notes.txt`, and every session's instructions include all of them;
 - the last things watched, from `tvctl recent` (`plays.ts`): title, URL and where each was left. `play_history`
   lists more, and `go_back` reopens the last thing really watched, where it was left.
+- the last searches, from the journal, so that "さっきの検索に戻って" works: `go_back` shows the results behind the
+  video, or does the search before the shown one again.
+
+The journal (`~/Library/Application Support/tvctl-agent/journal.jsonl`, `journal.ts`) records what you said to the
+agent, what it answered and what it did, for 30 days; ignored turns are not in it. The program writes it, not the
+model, and nothing said is in a new session's instructions: the model looks it up with `recall` when you ask about
+the past. So the agent cannot make itself a lasting rule. (It once saved "react only when called by name", and then
+answered nobody for hours, restarts included.) Lasting wishes go into `instructions` in the config file; what you
+say about how to behave holds until the session ends.
+
+`go_back` is refused when the last words name a time ("10秒戻って") or do not ask to go back at all: the model
+sometimes took those for it and opened an earlier video.
+
+`play` goes on where something was left, unless you ask for the beginning.
 
 Within a session, the server drops the oldest half of the conversation when it passes
 `realtime.max_conversation_tokens`. A session lasts at most 60 minutes; the agent renews it at a quiet moment.

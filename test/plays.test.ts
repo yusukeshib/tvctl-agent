@@ -16,7 +16,7 @@ function tv(recent: object[], url?: string) {
 		const answer = args[0] === "recent" ? { recent } : { home: player === null, service: player && "tver", player };
 		return { ok: true, stdout: JSON.stringify(answer), stderr: "" };
 	};
-	const tools = createTools(run, "m", [], undefined, new Plays(run));
+	const tools = createTools(run, "m", [], new Plays(run));
 	return { calls, tools };
 }
 const ume = { url: "https://tver.jp/episodes/ep1", service: "tver", title: "有吉自家製の梅干し", by: "有吉の壁", position: 555, duration: 2607, start: 555, finished: false, started: Date.parse(at(22)) / 1000, until: Date.parse(at(31)) / 1000 };
