@@ -41,12 +41,13 @@ audio = false
 keep_days = 14
 
 [paths]
-# Lasting notes the agent saves when you ask it to remember something (one per line; editable).
-# notes = "~/Library/Application Support/tvctl-agent/notes.txt"
+# What was said to the agent and what it did, kept for 30 days.
+# journal = "~/Library/Application Support/tvctl-agent/journal.jsonl"
 # tvctl = "tvctl"
 # voice = "<repo>/voice/.build/release/tvctl-voice"
 
-# Your own instructions, added to the session instructions.
+# Your own instructions, added to the session instructions: the only place for lasting wishes about how the
+# agent behaves (it cannot save any itself).
 # instructions = """
 # Prefer Japanese subtitles. Netflix and Prime Video use the Japanese site.
 # """

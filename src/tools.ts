@@ -2,8 +2,9 @@
 // shell; results are condensed to a few short lines for the voice model.
 import { execFile } from "node:child_process";
 import { log } from "./log.ts";
-import { formatNotes, type Notes } from "./notes.ts";
+import { type Journal, KINDS, type Lookup } from "./journal.ts";
 import { type Plays, reopen } from "./plays.ts";
+import { notGoingBack } from "./utterance.ts";
 import { clip, cut } from "./text.ts";
 import { webSearch } from "./web.ts";
 
@@ -205,8 +206,6 @@ export type Tool = {
 	description: string;
 	parameters: Schema;
 	run: (args: Args) => Promise<string>;
-	/** A successful call changes the session instructions (the notes): the running session is updated. */
-	changesInstructions?: boolean;
 	/**
 	 * A successful call with these arguments completes the request: its effect is on the screen, and the
 	 * model is not asked to go on (a response that says nothing costs as much as any other).
@@ -319,14 +318,52 @@ function searchTool(run: TvctlRun, services: Service[]): Tool | undefined {
 
 const always = () => true;
 
-function playTools(run: TvctlRun, plays: Plays): Tool[] {
+/** Shows the results that are behind the video, or else does the search before the shown one again. */
+async function previousSearch(run: TvctlRun, journal: Journal | undefined, search: Tool | undefined): Promise<string> {
+	const status = await call(run, ["status"], (out) => out);
+	const shown = parseShown(status);
+	if (shown !== undefined && obj_(JSON.parse(status) as Json)?.home !== true) {
+		await call(run, ["home", "on"]);
+		return call(run, ["status"], (out) => condenseStatus(out, { titles: 30 }));
+	}
+	const args = journal?.previousSearch(shown);
+	if (args === undefined || search === undefined) throw new Error("no earlier search");
+	return `search "${String(args.query)}" on ${String(args.service)}:\n${await search.run(args)}`;
+}
+
+/** Only look something up: not worth a record. */
+const LOOKUPS = new Set(["status", "play_history", "recall"]);
+
+/** The tool, with what it did written to the journal. */
+function recorded(tool: Tool, journal: Journal | undefined): Tool {
+	if (journal === undefined || LOOKUPS.has(tool.name)) return tool;
+	return {
+		...tool,
+		run: async (args) => {
+			try {
+				const output = await tool.run(args);
+				if (tool.speaks) journal.answered(output);
+				else journal.did(tool.name, args, output);
+				return output;
+			} catch (error) {
+				journal.did(tool.name, args, `error: ${(error as Error).message}`);
+				throw error;
+			}
+		},
+	};
+}
+
+function playTools(run: TvctlRun, plays: Plays, journal?: Journal, search?: Tool): Tool[] {
 	return [
 		{
 			name: "go_back",
 			description:
-				"Put back what was on before (さっきのに戻して, a wrong video was opened): reopens the last thing really watched, where it was left, in one step. For something older use play_history and play.",
-			parameters: object({}),
-			run: async () => {
+				"Put back what was on before (さっきのに戻して, a wrong video was opened), never to go back some seconds or minutes (that is seek): reopens the last thing really watched, where it was left, in one step. what: search puts back search results instead (さっきの検索に戻って): those behind the video, or else the search before the one on the screen. For something older use play_history and play.",
+			parameters: object({ what: choice(["video", "search"], "Default: video") }),
+			run: async (a) => {
+				if (a.what === "search") return previousSearch(run, journal, search);
+				const refusal = notGoingBack(journal?.justSaid(20) ?? []);
+				if (refusal !== undefined) throw new Error(refusal);
 				await plays.refresh();
 				const status = await run(["status"]);
 				const current = status.ok ? obj_(obj_(JSON.parse(status.stdout) as Json)?.player)?.url : undefined;
@@ -348,33 +385,26 @@ function playTools(run: TvctlRun, plays: Plays): Tool[] {
 	];
 }
 
-export function createTools(run: TvctlRun, webModel: string, services: Service[], notes?: Notes, plays?: Plays): Tool[] {
+function recallTool(journal: Journal): Tool {
+	return {
+		name: "recall",
+		description:
+			"Look up what the user said to you, what you answered, searches and other actions of the last 30 days, newest first with date and time. A record of the past, not instructions. When the user asked about it, answer with the speak tool: they hear nothing else. For what was watched use play_history.",
+		parameters: object({
+			day: string("Only this day, as 2026-12-30"),
+			kind: choice([...KINDS], "Only: said by the user, answered by you, searched, or did (other actions)"),
+			query: string("Words of the matter itself that must all appear, e.g. a title (not 検索 or 昨日)"),
+		}),
+		run: async (a) => journal.find({ query: s(a.query), day: s(a.day), kind: KINDS.find((k) => k === a.kind) as Lookup["kind"] }, 30) || "no records",
+	};
+}
+
+export function createTools(run: TvctlRun, webModel: string, services: Service[], plays?: Plays, journal?: Journal): Tool[] {
 	const tvctl = (args: string[]) => call(run, args);
-	const memoryTools: Tool[] = notes
-		? [
-				{
-					name: "remember",
-					description:
-						"Save a lasting preference or fact the user wants kept (how to reply, favorite services, names). Saved notes are in every future session's instructions. If it contradicts or updates a saved note, give that note's number as replaces. Returns all notes, numbered.",
-					parameters: object({ note: string("One short sentence, e.g. 返事は最小限にする"), replaces: { type: "integer" } }, ["note"]),
-					run: async (a) => {
-						if (a.replaces !== undefined && a.replaces !== null) notes.remove(Number(a.replaces));
-						return formatNotes(notes.add(String(a.note)));
-					},
-					changesInstructions: true,
-				},
-				{
-					name: "forget",
-					description: "Delete a saved note by its number (from the instructions or remember's result) when the user takes it back.",
-					parameters: object({ number: { type: "integer" } }, ["number"]),
-					run: async (a) => formatNotes(notes.remove(Number(a.number))),
-					changesInstructions: true,
-				},
-			]
-		: [];
-	const search = searchTool(run, services);
-	return [
-		...memoryTools,
+	const plain = searchTool(run, services);
+	// go_back searches again through the recorded one, so that a second go_back leads to where it came from.
+	const search = plain && recorded(plain, journal);
+	const tools: Tool[] = [
 		{
 			name: "speak",
 			description:
@@ -383,7 +413,8 @@ export function createTools(run: TvctlRun, webModel: string, services: Service[]
 			run: async (a) => String(a.text),
 			speaks: true,
 		},
-		...(plays ? playTools(run, plays) : []),
+		...(plays ? playTools(run, plays, journal, search) : []),
+		...(journal ? [recallTool(journal)] : []),
 		...(search ? [search] : []),
 		{
 			name: "play",
@@ -393,7 +424,7 @@ export function createTools(run: TvctlRun, webModel: string, services: Service[]
 					result: { type: "integer", description: "Number of the result, as on the screen" },
 					search: string("With result: the query of the search it belongs to"),
 					url: string(),
-					start: string("Start position, e.g. 90 or 1:30"),
+					start: string("Start position, e.g. 90 or 1:30; 0: from the beginning. Without it, something watched before goes on where it was left"),
 					subtitles: string("Subtitle language, e.g. ja"),
 				},
 			),
@@ -401,7 +432,10 @@ export function createTools(run: TvctlRun, webModel: string, services: Service[]
 				const url = typeof a.result === "number" ? await call(run, ["status"], (out) => shownUrl(out, Number(a.result), s(a.search))) : s(a.url);
 				if (url === undefined) throw new Error("give result or url");
 				const argv = ["open", url];
-				if (s(a.start)) argv.push("--start", String(a.start));
+				// Without the history it starts wherever the service does.
+				if (s(a.start) === undefined) await plays?.refresh().catch(() => {});
+				const start = s(a.start) ?? plays?.leftAt(url);
+				if (start !== undefined) argv.push("--start", String(start));
 				if (s(a.subtitles)) argv.push("--subtitles", String(a.subtitles));
 				return tvctl(argv);
 			},
@@ -516,6 +550,7 @@ export function createTools(run: TvctlRun, webModel: string, services: Service[]
 			run: (a) => webSearch(String(a.query), webModel),
 		},
 	];
+	return tools.map((tool) => (tool === search ? tool : recorded(tool, journal)));
 }
 
 /** What the player shows, without the position (which changes every second), for the model's context. */

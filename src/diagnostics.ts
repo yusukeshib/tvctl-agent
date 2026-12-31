@@ -84,12 +84,9 @@ export class Diagnostics {
 		this.speechEndedAt = 0;
 		this.mic.reset();
 		this.audioSentBytes = 0;
-		const recent = /The conversation so far[^\n]*\n([\s\S]*?)\n(?:\n|$)/.exec(instructions)?.[1] ?? "";
-		const entries = recent === "" ? 0 : recent.split("\n").length;
-		this.note("session", `#${session} connected (${model}); instructions ${instructions.length} chars, ${entries} remembered entries`, {
+		this.note("session", `#${session} connected (${model}); instructions ${instructions.length} chars`, {
 			model,
 			instructions_chars: instructions.length,
-			remembered_entries: entries,
 		});
 	}
 

@@ -1,10 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "node:test";
-import { buildInstructions } from "../src/instructions.ts";
-import { Notes } from "../src/notes.ts";
 import { rateLimitWait, Realtime } from "../src/realtime.ts";
 import { cut } from "../src/text.ts";
 import { completed, createTools, isWatching, playerState, runTool, type Tool } from "../src/tools.ts";
@@ -18,19 +13,6 @@ test("judgeUtterance drops noise and fillers, keeps requests", () => {
 		assert.equal(judgeUtterance(request, "ja").answer, true, request);
 	}
 	assert.equal(judgeUtterance("beginner", "en").answer, true);
-});
-
-test("notes are kept, numbered, deduplicated and removable", async () => {
-	const notes = new Notes(join(mkdtempSync(join(tmpdir(), "notes-")), "notes.txt"));
-	const tools = createTools(async () => ({ ok: true, stdout: "{}", stderr: "" }), "m", [], notes);
-	assert.equal(await runTool(tools, "remember", '{"note":"返事は最小限にする"}'), "1. 返事は最小限にする");
-	await runTool(tools, "remember", '{"note":"返事は最小限にする"}');
-	assert.equal(await runTool(tools, "remember", '{"note":"ドラマは字幕付き"}'), "1. 返事は最小限にする\n2. ドラマは字幕付き");
-	assert.equal(await runTool(tools, "forget", '{"number":1}'), "1. ドラマは字幕付き");
-	assert.equal(await runTool(tools, "remember", '{"note":"ドラマは字幕なし","replaces":1}'), "1. ドラマは字幕なし");
-	await runTool(tools, "remember", '{"note":"ドラマは字幕付き","replaces":1}');
-	assert.equal(await runTool(tools, "forget", '{"number":5}'), "error: no note 5");
-	assert.match(buildInstructions({ notes: notes.list() }), /The user's notes \(always follow them\):\n1\. ドラマは字幕付き/);
 });
 
 test("playerState leaves out the position", async () => {
@@ -113,31 +95,27 @@ test("a meant turn gets the player state (when changed) and one response; turns 
 	s.rt.close();
 });
 
-test("tool results continue through a fresh player state, refresh changed instructions, and absorb queued turns", async () => {
+test("tool results continue through a fresh player state and absorb queued turns", async () => {
 	let state = "paused";
-	let notes = "none";
 	const tool: Tool = {
-		name: "remember",
+		name: "subtitles",
 		description: "",
 		parameters: {},
-		changesInstructions: true,
 		run: async () => {
-			notes = "1. 返事は最小限";
 			state = "playing";
-			return notes;
+			return "ok";
 		},
 	};
-	const s = session(() => state, [tool], () => `notes: ${notes}`);
-	s.handle(turn("u1", "返事は最小限にして"));
+	const s = session(() => state, [tool]);
+	s.handle(turn("u1", "字幕を出して"));
 	await tick();
 	s.handle({ type: "response.created", response: { id: "r1" } });
 	s.sent.length = 0;
-	s.handle({ type: "response.done", response: { id: "r1", status: "completed", output: [{ type: "function_call", name: "remember", call_id: "c1", arguments: "{}" }] } });
+	s.handle({ type: "response.done", response: { id: "r1", status: "completed", output: [{ type: "function_call", name: "subtitles", call_id: "c1", arguments: "{}" }] } });
 	s.handle(turn("u2", "あと字幕も")); // during the tool run
 	await tick(6);
-	assert.deepEqual(s.types(), ["conversation.item.create", "session.update", "conversation.item.create", "response.create"]);
-	assert.equal((s.sent[1].session as { instructions: string }).instructions, "notes: 1. 返事は最小限");
-	assert.equal((s.sent[2].item as { content: { text: string }[] }).content[0].text, "Player now: playing");
+	assert.deepEqual(s.types(), ["conversation.item.create", "conversation.item.create", "response.create"]);
+	assert.equal((s.sent[1].item as { content: { text: string }[] }).content[0].text, "Player now: playing");
 	s.handle({ type: "response.done", response: { id: "r2", status: "completed", output: [] } });
 	await tick();
 	assert.equal(s.types().filter((t) => t === "response.create").length, 1);
@@ -154,13 +132,6 @@ test("a new session starts idle even if the old one dropped mid-response", async
 	await tick();
 	assert.deepEqual(s.types(), ["conversation.item.create", "response.create"]);
 	s.rt.close();
-});
-
-test("notes read errors other than a missing file are not treated as no notes", () => {
-	const dir = mkdtempSync(join(tmpdir(), "notes-"));
-	const notes = new Notes(dir); // a directory: reading fails with EISDIR
-	assert.throws(() => notes.add("x"));
-	assert.deepEqual(new Notes(join(dir, "missing.txt")).list(), []);
 });
 
 test("script heuristics apply to Japanese only", () => {

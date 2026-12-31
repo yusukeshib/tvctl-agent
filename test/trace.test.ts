@@ -77,7 +77,7 @@ test("diagnostics trace a turn and log readable lines", () => {
 	d.server({ type: "response.done", response: { id: "r1", status: "cancelled", status_details: { reason: "turn_detected" }, output: [{ id: "a1" }], usage: { input_tokens: 10, output_tokens: 5 } } });
 	d.tool("status", "{}", "error: no player", 12);
 
-	assert.match(lines[0], /#1 connected \(m\); instructions \d+ chars, 2 remembered entries/);
+	assert.match(lines[0], /#1 connected \(m\); instructions \d+ chars$/);
 	assert.ok(lines.includes("[heard] u1: 一時停止して"));
 	assert.ok(lines.some((l) => /\[response\] r1 started; context 1 items \(user 1, assistant 0/.test(l)));
 	assert.ok(lines.includes('[interrupt] a1: heard 0.2 s of 0.5 s of "止めたよ"'));
