@@ -1,14 +1,15 @@
 // One OpenAI Realtime conversation (speech to speech): the model hears the microphone, the server detects
 // when the user has finished (semantic VAD), we decide from the transcript whether the turn is meant for
 // the agent, and the model answers with its voice, calls our tools, and stops when interrupted.
-// Sessions last at most 60 minutes; we reconnect and start with an empty conversation.
+// Sessions last at most 60 minutes, and the server may end one at any time; the next one is told the last
+// minutes of the conversation, and answers the turn that got no answer.
 // Every response is given (and billed for) the whole conversation, so it is kept short and none is asked
 // for without need.
 import { Diagnostics } from "./diagnostics.ts";
 import { openaiKey } from "./openai.ts";
 import { clip, wireJson } from "./text.ts";
 import { completed, runTool, type Tool } from "./tools.ts";
-import { isRequest, judgeUtterance } from "./utterance.ts";
+import { announces, isRequest, judgeUtterance } from "./utterance.ts";
 
 type Event = { type: string; [key: string]: unknown };
 type OutputItem = { type: string; id?: string; name?: string; call_id?: string; arguments?: string };
@@ -42,6 +43,8 @@ export type RealtimeOptions = {
 	playerState?: () => Promise<string>;
 	/** Whether something plays that the microphone may hear: only turns that sound like requests are answered then. */
 	watching?: () => Promise<boolean>;
+	/** The last minutes of the conversation, told to a session that takes over from another. */
+	recent?: () => string;
 	/** A request is dealt with: a moment for background work. */
 	onAnswered?: () => void;
 	/** The user said something meant for the agent. */
@@ -57,6 +60,13 @@ type Phase = "idle" | "preparing" | "responding" | "tools" | "waiting";
 
 /** After a request (or a question of the agent), what follows is taken as meant for the agent this long. */
 const FOLLOW_UP_MS = 20_000;
+
+/** A turn left without an answer when its session ended is answered by the next one, if that starts this soon. */
+const RESUME_MS = 15_000;
+
+/** What the model gets instead of its announcement being said (see `announces`). */
+const ANNOUNCED =
+	"error: not said, because it only announces something. If the user asked for it, do it now with the tools. Otherwise say the answer itself, without what you are going to do.";
 
 /** How often a response refused by the rate limit is asked for again. */
 const RETRIES = 5;
@@ -74,6 +84,15 @@ export function rateLimitWait(details: unknown): number | undefined {
 function written(output: OutputItem[] = []): string {
 	const parts = output.flatMap((item) => (item as { content?: { type?: string; text?: string }[] }).content ?? []);
 	return parts.map((p) => p.text ?? "").join("").trim();
+}
+
+/** What a call of the speak tool says. */
+function spokenText(call: OutputItem): string {
+	try {
+		return String((JSON.parse(call.arguments ?? "{}") as { text?: unknown }).text ?? "");
+	} catch {
+		return "";
+	}
 }
 
 export class Realtime {
@@ -103,6 +122,12 @@ export class Realtime {
 	/** Results of tools whose next call makes them useless (see Tool.outdates), by tool name. */
 	private outputs = new Map<string, { id: string; callId: string; after?: string }>();
 	private outputCount = 0;
+	/** Responses that are done: the server reports one again, as cancelled, when the user speaks right after it. */
+	private done = new Set<string>();
+	/** When the turn came that has no answer yet. */
+	private unansweredSince: number | undefined;
+	/** An announcement was already refused since the user's last turn: the next is said, so that this ends. */
+	private refusedAnnouncement = false;
 	/** Assistant items whose audio was cut off: further deltas are not played. */
 	private readonly cut = new Set<string>();
 	private playing: { itemId: string; contentIndex: number } | undefined;
@@ -171,7 +196,21 @@ export class Realtime {
 		this.speaking = undefined;
 		this.refused = 0;
 		this.outputs = new Map();
+		this.done = new Set();
 		this.toldState = "";
+	}
+
+	/** Goes on where the session before this one ended. */
+	private resume(): void {
+		const recent = this.options.recent?.() ?? "";
+		if (recent !== "") {
+			const text = `The connection was renewed. The conversation until now, oldest first:\n${recent}`;
+			this.send({ type: "conversation.item.create", item: { type: "message", role: "system", content: [{ type: "input_text", text }] } });
+		}
+		const since = this.unansweredSince;
+		// Once only: the turn itself may be what ended the session.
+		this.unansweredSince = undefined;
+		if (recent !== "" && since !== undefined && Date.now() - since < RESUME_MS) this.request();
 	}
 
 	private reconnect(delayMs: number): void {
@@ -215,10 +254,17 @@ export class Realtime {
 	say(text: string): Promise<void> {
 		return new Promise((resolve) => {
 			this.onIdle = resolve;
-			this.options.onHeard?.(text);
+			this.meant(text);
 			this.send({ type: "conversation.item.create", item: { type: "message", role: "user", content: [{ type: "input_text", text }] } });
 			this.request();
 		});
+	}
+
+	/** A turn meant for the agent. */
+	private meant(text: string): void {
+		this.unansweredSince = Date.now();
+		this.refusedAnnouncement = false;
+		this.options.onHeard?.(text);
 	}
 
 	/** Answers the latest turn now, or as soon as the current response or tool run finishes. */
@@ -315,7 +361,8 @@ export class Realtime {
 				input: {
 					format: { type: "audio/pcm", rate: 24000 },
 					noise_reduction: o.noiseReduction === "off" ? null : { type: o.noiseReduction },
-					transcription: { model: o.transcribeModel, language: o.language },
+					// No prompt or keywords: on noise and silence the models answer with those ("テレビをつけて").
+					transcription: { model: o.transcribeModel, ...(/^gpt-(live-)?transcribe/.test(o.transcribeModel) ? { languages: [o.language] } : { language: o.language }) },
 					// We create responses ourselves once the transcript shows the turn is meant for us (utterance.ts).
 					turn_detection: { type: "semantic_vad", eagerness: o.eagerness, create_response: false, interrupt_response: true },
 				},
@@ -328,10 +375,13 @@ export class Realtime {
 	private handle(event: Event): void {
 		this.diag.server(event);
 		switch (event.type) {
-			case "session.updated":
+			case "session.updated": {
+				const first = !this.configured;
 				this.configured = true;
 				this.misconfigured = 0;
+				if (first && this.session > 1) this.resume();
 				break;
+			}
 			case "input_audio_buffer.speech_started":
 				this.lastActivity = Date.now();
 				// The user talks over the answer: stop at once (the server cancels the response).
@@ -357,7 +407,10 @@ export class Realtime {
 			}
 			case "response.done": {
 				this.lastActivity = Date.now();
-				const response = event.response as { status?: string; status_details?: unknown; output?: OutputItem[] };
+				const response = event.response as { id?: string; status?: string; status_details?: unknown; output?: OutputItem[] };
+				// Its calls have run already; running them again would do and say everything twice.
+				if (this.done.has(String(response.id))) break;
+				this.done.add(String(response.id));
 				const wait = response.status === "failed" ? rateLimitWait(response.status_details) : undefined;
 				if (wait !== undefined && this.refused < RETRIES) {
 					this.retry(wait);
@@ -397,7 +450,7 @@ export class Realtime {
 			if (session !== this.session) return;
 			if (watching) return ignore("no request, while something plays");
 		}
-		this.options.onHeard?.(text);
+		this.meant(text);
 		this.request();
 	}
 
@@ -416,10 +469,14 @@ export class Realtime {
 		}
 		this.phase = "tools";
 		let done = true;
+		const toolOf = (call: OutputItem) => this.options.tools.find((t) => t.name === call.name);
+		// Said alone, "検索するね" would end the turn with nothing done.
+		const refuse = !this.refusedAnnouncement && calls.every((call) => toolOf(call)?.speaks && announces(spokenText(call)));
+		if (refuse) this.refusedAnnouncement = true;
 		for (const call of calls) {
-			const tool = this.options.tools.find((t) => t.name === call.name);
+			const tool = toolOf(call);
 			const started = performance.now();
-			const output = await runTool(this.options.tools, String(call.name), String(call.arguments ?? ""));
+			const output = refuse ? ANNOUNCED : await runTool(this.options.tools, String(call.name), String(call.arguments ?? ""));
 			if (session !== this.session) return;
 			if (tool?.speaks && !this.options.text && !output.startsWith("error:")) {
 				this.speech = output;
@@ -435,7 +492,7 @@ export class Realtime {
 			}
 			this.send({ type: "conversation.item.create", item });
 		}
-		this.lookedUp = calls.every((call) => this.options.tools.find((t) => t.name === call.name)?.informs === true);
+		this.lookedUp = calls.every((call) => toolOf(call)?.informs === true);
 		if (done) {
 			this.settled(true);
 			return;
@@ -464,6 +521,7 @@ export class Realtime {
 
 	/** The request is dealt with. */
 	private settled(answered: boolean): void {
+		if (answered && !this.pending) this.unansweredSince = undefined;
 		this.options.onAnswered?.();
 		if (answered) this.onIdle?.();
 		this.idle();

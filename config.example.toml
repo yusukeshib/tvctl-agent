@@ -11,7 +11,7 @@ eagerness = "auto"
 # near_field (headset, lavalier mic), far_field (laptop or room mic), or off.
 noise_reduction = "near_field"
 # Transcribes what you say: decides which turns are answered, and for the log.
-transcribe_model = "gpt-4o-mini-transcribe"
+transcribe_model = "gpt-transcribe"
 language = "ja"
 # Every answer sends the conversation again. Past this many tokens the oldest half is dropped.
 max_conversation_tokens = 12000

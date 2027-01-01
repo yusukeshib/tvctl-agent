@@ -91,7 +91,7 @@ export function parseConfig(text: string): Config {
 			voice: get(realtime, "voice", "string", "marin"),
 			eagerness,
 			noiseReduction,
-			transcribeModel: get(realtime, "transcribe_model", "string", "gpt-4o-mini-transcribe"),
+			transcribeModel: get(realtime, "transcribe_model", "string", "gpt-transcribe"),
 			language: get(realtime, "language", "string", "ja"),
 			maxConversationTokens: get(realtime, "max_conversation_tokens", "number", 12_000),
 		},

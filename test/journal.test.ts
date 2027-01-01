@@ -163,3 +163,15 @@ test("止めて pauses, also when the model chose to stop", async () => {
 	await t.use("playback", { action: "stop" });
 	assert.deepEqual(t.calls.at(-1), ["stop"]);
 });
+
+test("recent gives the last entries of the conversation in order", () => {
+	const path = file();
+	writeFileSync(path, `${JSON.stringify({ t: Date.now() - 600_000, kind: "said", text: "古い" })}\n`);
+	const journal = new Journal(path);
+	journal.said("ドッキリ大晦日って検索して");
+	journal.did("search_media", { service: "tver", query: "ドッキリ大晦日" }, "no results");
+	journal.answered("見つからなかったよ");
+	const lines = ["user: ドッキリ大晦日って検索して", 'you did: search_media {"service":"tver","query":"ドッキリ大晦日"} -> no results', "you: 見つからなかったよ"];
+	assert.equal(journal.recent(300, 16), lines.join("\n"));
+	assert.equal(journal.recent(300, 2), lines.slice(1).join("\n"));
+});
