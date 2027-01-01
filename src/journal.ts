@@ -1,7 +1,8 @@
 // What happened, written by the program as it happens: what the user said to the agent, what the agent did
 // and what it answered. The model cannot write here, and nothing here is an instruction: a passing
 // "don't react until I call your name" once became a lasting rule and silenced the agent for hours. So a new
-// session is told only the last searches; what was said is found with the recall tool, as a dated record.
+// session is told only the last searches, and the last minutes when it takes over from one that ended; what
+// was said before is found with the recall tool, as a dated record.
 import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { clip, stamp } from "./text.ts";
@@ -77,6 +78,16 @@ export class Journal {
 	justSaid(seconds: number): string[] {
 		const since = Date.now() - seconds * 1000;
 		return this.entries.toReversed().flatMap((e) => (e.kind === "said" && e.t >= since ? [e.text] : []));
+	}
+
+	/** The conversation of the last seconds as lines, oldest first: at most `limit`. */
+	recent(seconds: number, limit: number): string {
+		const since = Date.now() - seconds * 1000;
+		return this.entries
+			.filter((e) => e.t >= since)
+			.slice(-limit)
+			.map((e) => (e.kind === "did" ? `you did: ${e.tool} ${JSON.stringify(e.args)} -> ${clip(e.result, 200)}` : `${e.kind === "said" ? "user" : "you"}: ${e.text}`))
+			.join("\n");
 	}
 
 	/** The searches that worked, newest first, each once. */

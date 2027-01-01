@@ -55,6 +55,15 @@ export function judgeUtterance(transcript: string, language: string): Verdict {
 	return { answer: true };
 }
 
+const intent = /((検索|再生|表示|確認)する|直す|てみる|探す|調べる|出す|流す|選ぶ|開く|戻す|進める|止める)(から)?(ね|よ|わ)$|待って(て|ね|て ?ね|みて)?$/u;
+/** An offer or an explanation: "番号を選ぶと再生するよ", "教えてくれたら探すよ". */
+const conditional = /たら|なら|れば|例えば|[うくすつぬぶむる]と/u;
+
+/** Whether the agent says what it is going to do ("検索するね", "ちょっと待って") instead of doing it. */
+export function announces(words: string): boolean {
+	return words.split(/[。.!！?？…\n]+/u).some((sentence) => intent.test(sentence.trim()) && !conditional.test(sentence));
+}
+
 /** Going back, as asked for in words. */
 const back = /戻|もど|さっき|前の|前に|前見|見てた|観てた|違う|ちゃう|間違|(それ|これ|あれ)じゃ(な|ね)|\b(back|previous|return)\b/iu;
 /** What to go back to is named. */

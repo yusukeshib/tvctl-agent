@@ -81,6 +81,7 @@ const options = {
 		journal.said(text);
 		if (words !== "") void tellWords();
 	},
+	recent: () => journal.recent(5 * 60, 16),
 	onAnswered: () => void refreshPlays(),
 	tools,
 	diagnostics,

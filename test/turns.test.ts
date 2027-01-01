@@ -5,7 +5,7 @@ import { rateLimitWait, Realtime } from "../src/realtime.ts";
 import { cut } from "../src/text.ts";
 import { completed, createTools, isWatching, playerState, runTool, type Tool, shownUrl } from "../src/tools.ts";
 import { calendar } from "../src/text.ts";
-import { isRequest, judgeUtterance, meansPause } from "../src/utterance.ts";
+import { announces, isRequest, judgeUtterance, meansPause } from "../src/utterance.ts";
 
 test("judgeUtterance drops noise and fillers, keeps requests", () => {
 	for (const noise of ["안녕하세요.", "Başlı.", "beginner", "ええ。", "お。", "うん", "  ", "Agrađe."]) {
@@ -26,7 +26,7 @@ test("playerState leaves out the position", async () => {
 type Sent = Record<string, unknown>;
 
 /** A Realtime session on a fake socket: returns what it sent. */
-function session(state: () => Promise<string> | string, tools: Tool[] = [], instructions = () => "", watching?: () => Promise<boolean>) {
+function session(state: () => Promise<string> | string, tools: Tool[] = [], instructions = () => "", watching?: () => Promise<boolean>, recent?: () => string) {
 	const sent: Sent[] = [];
 	const rt = new Realtime(
 		{
@@ -40,6 +40,7 @@ function session(state: () => Promise<string> | string, tools: Tool[] = [], inst
 			tools,
 			maxConversationTokens: 9000,
 			watching,
+			recent,
 			playerState: async () => state(),
 		},
 		{ audio() {}, end() {}, stop() {} },
@@ -189,7 +190,8 @@ test("a turn refused by the rate limit is answered after the wait, together with
 	t.mock.timers.enable({ apis: ["setTimeout"] });
 	const s = session(() => "x");
 	const creates = () => s.types().filter((x) => x === "response.create").length;
-	const refuse = () => s.handle({ type: "response.done", response: { id: "r", status: "failed", status_details: refusal("2s"), output: [] } });
+	let n = 0;
+	const refuse = () => s.handle({ type: "response.done", response: { id: `refused${++n}`, status: "failed", status_details: refusal("2s"), output: [] } });
 	s.handle(turn("u1", "1番再生して"));
 	await tick();
 	refuse();
@@ -396,8 +398,9 @@ test("an answer that was looked up and only written is said; other writing stays
 	];
 	const s = session(() => "x", tools);
 	const text = (t: string) => [{ type: "message", content: [{ type: "output_text", text: t }] }];
+	let n = 0;
 	const done = async (output: object[], status = "completed") => {
-		s.handle({ type: "response.done", response: { id: "r", status, output } });
+		s.handle({ type: "response.done", response: { id: `r${++n}`, status, output } });
 		await tick(6);
 	};
 	const call = (name: string) => [...text("確認するね"), { type: "function_call", name, call_id: "c", arguments: "{}" }];
@@ -432,4 +435,104 @@ test("play takes the search as the player state names it, not another one", () =
 	const status = JSON.stringify({ home: true, search: { service: "youtube", query: "しげ旅", results: [{ url: "u" }] } });
 	for (const q of ["しげ旅", 'youtube: "しげ旅"', undefined]) assert.equal(shownUrl(status, 1, q), "u");
 	assert.throws(() => shownUrl(status, 1, "しげ旅 スペイン"), /search again/);
+});
+
+test("announces tells a promise from an answer, an offer and a question", () => {
+	for (const w of ["Netflixで「アニメ」を検索して、候補を出すね。ちょっと待ってみて。", "違ったか…また探し直すね.", "見つからなかったよ。別の名前で探してみるね。", "1番を選んで再生するね"]) assert.equal(announces(w), true, w);
+	for (const w of ["VIVANTだよ", "見つからなかったよ。別の言い方で探してみる？", "タイトルを教えてくれたら探すよ。", "番組の番号を選ぶと再生するよ。", "再生を止めたよ。", "止める、戻す、どれか言って。"]) assert.equal(announces(w), false, w);
+});
+
+const speakCall = (id: string, text: string, status = "completed") => ({
+	type: "response.done",
+	response: { id, status, output: [{ type: "function_call", name: "speak", call_id: `c-${id}`, arguments: JSON.stringify({ text }) }] },
+});
+const outputs = (sent: Sent[]) => sent.map((e) => e.item as { type?: string; output?: string } | undefined).filter((i) => i?.type === "function_call_output").map((i) => String(i?.output));
+const says = (sent: Sent[]) => sent.filter((e) => /Say exactly/.test(String((e.response as { instructions?: string } | undefined)?.instructions))).length;
+
+test("an announcement is not said but sent back to be done, once a turn", async () => {
+	const said: string[] = [];
+	const speak: Tool = { name: "speak", description: "", parameters: {}, speaks: true, run: async (a) => (said.push(String(a.text)), String(a.text)) };
+	const s = session(() => "x", [speak]);
+	s.handle(turn("u1", "Netflixでアニメって検索して。"));
+	await tick();
+	s.handle(speakCall("r1", "アニメを検索するね。"));
+	await tick(6);
+	assert.deepEqual(said, []);
+	assert.match(outputs(s.sent)[0], /do it now/);
+	assert.equal(says(s.sent), 0);
+	// Asked again, with the tools.
+	assert.deepEqual(s.sent.at(-1), { type: "response.create", response: { output_modalities: ["text"] } });
+	// It insists: said, so that this ends.
+	s.handle(speakCall("r2", "アニメを検索するね。"));
+	await tick(6);
+	assert.equal(says(s.sent), 1);
+	s.handle({ type: "response.done", response: { id: "r3", status: "completed", output: [] } });
+	s.handle(turn("u2", "早く検索して"));
+	await tick();
+	s.handle(speakCall("r4", "検索するね。"));
+	await tick(6);
+	assert.equal(said.length, 1);
+	s.rt.close();
+});
+
+test("a response reported done twice runs its calls once", async () => {
+	let runs = 0;
+	const search: Tool = { name: "search_media", description: "", parameters: {}, run: async () => `results ${++runs}` };
+	const s = session(() => "x", [search]);
+	const done = (status: string) => s.handle({ type: "response.done", response: { id: "r1", status, output: [{ type: "function_call", name: "search_media", call_id: "c1", arguments: "{}" }] } });
+	s.handle(turn("u1", "検索して"));
+	await tick();
+	done("completed");
+	done("cancelled");
+	await tick(6);
+	done("cancelled");
+	await tick(6);
+	assert.equal(runs, 1);
+	assert.equal(s.types().filter((x) => x === "response.create").length, 2);
+	s.rt.close();
+});
+
+test("a session that takes over knows the conversation and answers the open turn once", async () => {
+	const s = session(() => "x", [], () => "", undefined, () => "user: ドッキリ大晦日やで。");
+	const creates = () => s.types().filter((x) => x === "response.create").length;
+	s.newSession();
+	s.handle({ type: "session.updated" });
+	assert.equal(s.sent.length, 0); // the first session has nothing to take over
+	s.handle(turn("u1", "ドッキリ大晦日やで。違う"));
+	await tick();
+	assert.equal(creates(), 1);
+	s.newSession();
+	s.sent.length = 0;
+	s.handle({ type: "session.updated" });
+	await tick();
+	assert.match((s.sent[0].item as { content: { text: string }[] }).content[0].text, /oldest first:\nuser: ドッキリ大晦日やで。/);
+	assert.equal(creates(), 1);
+	// It ended the session again: not a third time.
+	s.newSession();
+	s.sent.length = 0;
+	s.handle({ type: "session.updated" });
+	await tick();
+	assert.equal(creates(), 0);
+	// An answered turn is not answered again.
+	s.handle(turn("u2", "止めて"));
+	await tick();
+	s.handle({ type: "response.done", response: { id: "r9", status: "completed", output: [] } });
+	s.newSession();
+	s.sent.length = 0;
+	s.handle({ type: "session.updated" });
+	await tick();
+	assert.equal(creates(), 0);
+	s.rt.close();
+});
+
+test("the transcriber gets the language the way its model takes it, and no hints", () => {
+	const s = session(() => "");
+	const rt = s.rt as unknown as { options: { transcribeModel: string }; sessionUpdate(): { session: { audio: { input: { transcription: unknown } } } } };
+	const settings = (model: string) => {
+		rt.options.transcribeModel = model;
+		return rt.sessionUpdate().session.audio.input.transcription;
+	};
+	assert.deepEqual(settings("gpt-transcribe"), { model: "gpt-transcribe", languages: ["ja"] });
+	assert.deepEqual(settings("gpt-4o-mini-transcribe"), { model: "gpt-4o-mini-transcribe", language: "ja" });
+	s.rt.close();
 });

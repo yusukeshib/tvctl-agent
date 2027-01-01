@@ -50,7 +50,7 @@ keep that small, a session starts with an empty conversation and only this about
 
 The journal (`~/Library/Application Support/tvctl-agent/journal.jsonl`, `journal.ts`) records what you said to the
 agent, what it answered and what it did, for 30 days; ignored turns are not in it. The program writes it, not the
-model, and nothing said is in a new session's instructions: the model looks it up with `recall`, which
+model, and nothing said is in a session's instructions: the model looks it up with `recall`, which
 shows what was watched, searched, said and done together (`recall.ts`): for some days with much in them an overview
 by day, and when nothing is found, what there is instead. So the agent cannot make itself a lasting rule. (It once saved "react only when called by name", and then
 answered nobody for hours, restarts included.) Lasting wishes go into `instructions` in the config file; what you
@@ -63,12 +63,15 @@ In the same way "止めて" pauses even when the model chose to stop. These two 
 acts on. Everything else is the model's judgment: the instructions tell it how things work and a few principles,
 not what to do for which phrase, and the tools answer with what helps to decide the next step.
 
-An answer that was looked up but only written is spoken all the same.
+An answer that was looked up but only written is spoken all the same. An announcement ("検索するね") is not: saying it
+would end the turn with nothing done, so the model is told once to do it instead.
 
 `play` goes on where something was left, unless you ask for the beginning.
 
 Within a session, the server drops the oldest half of the conversation when it passes
 `realtime.max_conversation_tokens`. A session lasts at most 60 minutes; the agent renews it at a quiet moment.
+The server may also end one in the middle of a conversation. The next session is then told the last 5 minutes
+from the journal, and answers a turn that got no answer, once.
 
 ## Turns
 
@@ -79,6 +82,9 @@ get no answer. While a video plays in view (not paused, and not behind the home)
 a request (a command, a number, a service, a question about what is on), or follow one within 20 seconds:
 the rest is the TV's own sound or people talking. Before each answer the model is told what the player shows (`Player now: ...`) when
 that changed, so "次の曲" or "これ何?" are read against what is on.
+
+The transcript is separate from what the model hears: it decides which turns are answered and is shown on the TV.
+The transcriber gets no prompt or keywords, since it then "hears" those in noise and silence.
 
 The agent acts without talking: answers are requested as text and never spoken, and only the `speak` tool is
 heard, for answers to questions and for failures. After a successful play, pause, seek, volume or window
