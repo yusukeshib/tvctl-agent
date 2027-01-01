@@ -5,7 +5,7 @@ import { log } from "./log.ts";
 import type { Journal } from "./journal.ts";
 import { type Plays, reopen } from "./plays.ts";
 import { PARTS, recall } from "./recall.ts";
-import { meansPause, notGoingBack } from "./utterance.ts";
+import { meansPause, notGoingBack, notPicking } from "./utterance.ts";
 import { clip, cut } from "./text.ts";
 import { webSearch } from "./web.ts";
 
@@ -431,6 +431,8 @@ export function createTools(run: TvctlRun, webModel: string, services: Service[]
 				},
 			),
 			run: async (a) => {
+				const refusal = notPicking(journal?.justSaid(20) ?? [], journal?.lastAnswer(20));
+				if (refusal !== undefined) throw new Error(refusal);
 				const url = typeof a.result === "number" ? await call(run, ["status"], (out) => shownUrl(out, Number(a.result), s(a.search))) : s(a.url);
 				if (url === undefined) throw new Error("give result or url");
 				const argv = ["open", url];

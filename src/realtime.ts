@@ -442,7 +442,7 @@ export class Realtime {
 			this.diag.note("ignored", `${itemId}: "${text.trim()}" (${reason})`, { item_id: itemId, transcript: text, reason });
 			this.send({ type: "conversation.item.delete", item_id: itemId });
 		};
-		const verdict = judgeUtterance(text, this.options.language);
+		const verdict = judgeUtterance(text, this.options.language, Date.now() - this.askedAt <= FOLLOW_UP_MS);
 		if (!verdict.answer) return ignore(verdict.reason);
 		if (isRequest(text, this.options.language)) this.askedAt = Date.now();
 		else if (this.options.watching && Date.now() - this.askedAt > FOLLOW_UP_MS) {

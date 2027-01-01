@@ -175,3 +175,15 @@ test("recent gives the last entries of the conversation in order", () => {
 	assert.equal(journal.recent(300, 16), lines.join("\n"));
 	assert.equal(journal.recent(300, 2), lines.slice(1).join("\n"));
 });
+
+test("play refuses when the user only agreed after a search", async () => {
+	const { calls, journal, use } = tv();
+	journal.said("ティーバーでビバンって検索して。");
+	await use("search_media", { service: "tver", query: "ビバン" });
+	journal.said("そう。");
+	assert.match(await use("play", { result: 1, search: "ビバン" }), /^error: .*only agreed/);
+	assert.equal(calls.some((c) => c[0] === "open"), false);
+	journal.said("1番。");
+	assert.doesNotMatch(await use("play", { result: 1, search: "ビバン" }), /^error/);
+	assert.equal(calls.some((c) => c[0] === "open"), true);
+});

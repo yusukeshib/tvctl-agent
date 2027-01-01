@@ -5,7 +5,7 @@ import { rateLimitWait, Realtime } from "../src/realtime.ts";
 import { cut } from "../src/text.ts";
 import { completed, createTools, isWatching, playerState, runTool, type Tool, shownUrl } from "../src/tools.ts";
 import { calendar } from "../src/text.ts";
-import { announces, isRequest, judgeUtterance, meansPause } from "../src/utterance.ts";
+import { announces, isRequest, judgeUtterance, meansPause, notPicking } from "../src/utterance.ts";
 
 test("judgeUtterance drops noise and fillers, keeps requests", () => {
 	for (const noise of ["안녕하세요.", "Başlı.", "beginner", "ええ。", "お。", "うん", "  ", "Agrađe."]) {
@@ -535,4 +535,28 @@ test("the transcriber gets the language the way its model takes it, and no hints
 	assert.deepEqual(settings("gpt-transcribe"), { model: "gpt-transcribe", languages: ["ja"] });
 	assert.deepEqual(settings("gpt-4o-mini-transcribe"), { model: "gpt-4o-mini-transcribe", language: "ja" });
 	s.rt.close();
+});
+
+test("a service said unclearly is still a request", () => {
+	assert.equal(isRequest("あ、ティーバでビバン。", "ja"), true);
+	assert.equal(isRequest("チーバーでビーバン", "ja"), true);
+});
+
+test("a name said in letters counts right after a request only", () => {
+	for (const w of ["VIA、VIBANT。", "VIVANT"]) {
+		assert.equal(judgeUtterance(w, "ja", true).answer, true, w);
+		assert.equal(judgeUtterance(w, "ja").answer, false, w);
+	}
+	for (const w of ["OK.", "Başlı.", "beginner", "안녕하세요."]) assert.equal(judgeUtterance(w, "ja", true).answer, false, w);
+});
+
+test("agreeing picks no search result, unless it answers a question or goes with a request to watch", () => {
+	const shown = "もうTVerで「B」の検索結果を表示してるよ。見たい番号を言ってくれたら再生するね。";
+	assert.match(notPicking(["そう。", "リーバでビバンって検索して。"], shown) ?? "", /only agreed/);
+	assert.match(notPicking(["うん、そう。"], undefined) ?? "", /only agreed/);
+	assert.equal(notPicking(["そう。", "ビバンって検索して。"], "1番を再生する？"), undefined);
+	assert.equal(notPicking(["うん。", "VIVANT見せて。"], undefined), undefined);
+	assert.equal(notPicking(["はい。", "3番。"], undefined), undefined);
+	for (const w of ["一番。", "それ。", "そう、2番。", "再生して。"]) assert.equal(notPicking([w, "ビバンって検索して。"], shown), undefined, w);
+	assert.equal(notPicking([], undefined), undefined);
 });
