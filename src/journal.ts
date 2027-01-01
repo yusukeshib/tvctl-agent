@@ -80,6 +80,12 @@ export class Journal {
 		return this.entries.toReversed().flatMap((e) => (e.kind === "said" && e.t >= since ? [e.text] : []));
 	}
 
+	/** What the agent said last, if that was in the last seconds. */
+	lastAnswer(seconds: number): string | undefined {
+		const last = this.entries.findLast((e) => e.kind === "answered");
+		return last?.kind === "answered" && last.t >= Date.now() - seconds * 1000 ? last.text : undefined;
+	}
+
 	/** The conversation of the last seconds as lines, oldest first: at most `limit`. */
 	recent(seconds: number, limit: number): string {
 		const since = Date.now() - seconds * 1000;

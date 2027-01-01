@@ -59,8 +59,8 @@ say about how to behave holds until the session ends.
 `go_back` is refused when the last words name a time ("10秒戻って") or do not ask to go back at all: the model
 sometimes took those for it and opened an earlier video.
 
-In the same way "止めて" pauses even when the model chose to stop. These two are the only words the program itself
-acts on. Everything else is the model's judgment: the instructions tell it how things work and a few principles,
+In the same way "止めて" pauses even when the model chose to stop, and `play` is refused when the user only agreed
+("そう") after a search. These are the only words the program itself acts on. Everything else is the model's judgment: the instructions tell it how things work and a few principles,
 not what to do for which phrase, and the tools answer with what helps to decide the next step.
 
 An answer that was looked up but only written is spoken all the same. An announcement ("検索するね") is not: saying it
@@ -78,12 +78,13 @@ from the journal, and answers a turn that got no answer, once.
 The Realtime session detects when you stop speaking, but the agent answers only after the transcript
 shows the turn is meant for it: empty turns, fillers ("ええ", "うん") and fragments in other scripts or
 lone foreign words (what the microphone makes of TV audio and room noise) are logged as `[ignored]` and
-get no answer. While a video plays in view (not paused, and not behind the home), a turn must also sound like
+get no answer; a name spelled in letters ("VIVANT") right after a request does. While a video plays in view (not paused, and not behind the home), a turn must also sound like
 a request (a command, a number, a service, a question about what is on), or follow one within 20 seconds:
 the rest is the TV's own sound or people talking. Before each answer the model is told what the player shows (`Player now: ...`) when
 that changed, so "次の曲" or "これ何?" are read against what is on.
 
 The transcript is separate from what the model hears: it decides which turns are answered and is shown on the TV.
+The model does not get the transcript: tried with synthetic speech, a wrong one misled it where it had heard well.
 The transcriber gets no prompt or keywords, since it then "hears" those in noise and silence.
 
 The agent acts without talking: answers are requested as text and never spoken, and only the `speak` tool is

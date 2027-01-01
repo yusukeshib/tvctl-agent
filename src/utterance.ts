@@ -16,7 +16,7 @@ const requests = [
 	/音量|音.{0,2}(大き|小さ|上げ|下げ|消)|ボリューム|ミュート|うるさ|字幕|吹き?替え|倍速|画質|画面|フルスクリーン|ホーム|プレイヤー|テレビ|TV/iu,
 	// Finding something.
 	/やめ[てろ]|ストップ|スクロール|検索|探し|調べ|見たい|観たい|聞きたい|聴きたい|見せ|おすすめ|オススメ|最新|ニュース|エピソード|番組|動画|ドラマ|アニメ|映画|音楽|曲|やつ|(ある|あった|ない)(か|かな|の)?[?？]/u,
-	/youtube|ユーチューブ|netflix|ネットフリックス|ネトフリ|spotify|スポティファイ|tver|ティーバー|prime ?video|プライム|crunchyroll|クランチロール/iu,
+	/youtube|ユーチューブ|netflix|ネットフリックス|ネトフリ|spotify|スポティファイ|tver|(ティー?|テー|チー)バ|prime ?video|プライム|crunchyroll|クランチロール/iu,
 	/(\d+|[一二三四五六七八九十]+)\s*(番|話|回|分|秒|倍)/u,
 	/^\s*(\d+|[一二三四五六七八九十]+)[\p{P}\s]*$/u,
 	// What is on, and what the agent did.
@@ -39,7 +39,11 @@ export function isRequest(transcript: string, language: string): boolean {
 
 export type Verdict = { answer: true } | { answer: false; reason: string };
 
-export function judgeUtterance(transcript: string, language: string): Verdict {
+/** A name said in letters: "VIVANT", "V, I, V, A". */
+const spelled = /[A-Z]{3}|([A-Z][\s\p{P}]+){2}[A-Z]\b/u;
+
+/** `followsRequest`: the user asked for something just before, so that a spelled-out name belongs to it. */
+export function judgeUtterance(transcript: string, language: string, followsRequest = false): Verdict {
 	const text = transcript.trim();
 	const bare = text.replace(/[\s\p{P}\p{S}]/gu, "");
 	if (bare === "") return { answer: false, reason: "empty" };
@@ -50,7 +54,7 @@ export function judgeUtterance(transcript: string, language: string): Verdict {
 	if (!japanese.test(bare)) {
 		// A Japanese speaker may say an English title, but a lone foreign word is usually noise.
 		const words = text.split(/\s+/).filter((w) => /\p{L}/u.test(w));
-		if (words.length < 3) return { answer: false, reason: "no Japanese (likely noise)" };
+		if (words.length < 3 && !(followsRequest && spelled.test(text))) return { answer: false, reason: "no Japanese (likely noise)" };
 	}
 	return { answer: true };
 }
@@ -87,6 +91,23 @@ export function notGoingBack(recent: string[]): string | undefined {
 		return "the user wants to go back in time within what is on; use seek with a negative position (without a number: -10)";
 	}
 	return undefined;
+}
+
+/** Words that only agree with or take note of what was said. */
+const agreement = /^(そう|そうそう|そうだね|そうね|そっか|うん|うんうん|はい|ええ|ああ|オッケー|おっけー|ok|okay|なるほど|へえ|へー|いいね|了解)+$/iu;
+const watch = /再生|見せ|見たい|観たい|見る|観る|見よう|流し|かけて|つけて|開い|聞きたい|聴きたい/u;
+
+/**
+ * Why the user's last words (newest first) do not ask to play something, if they do not: "そう" to search results
+ * picks none of them. It may answer a question of the agent (`answered`, its last words) or go with a request to watch.
+ */
+export function notPicking(recent: string[], answered: string | undefined): string | undefined {
+	const words = recent.map((w) => w.normalize("NFKC").replace(/[\s\p{P}\p{S}]/gu, ""));
+	if (words.length === 0 || !agreement.test(words[0])) return undefined;
+	if (/[?？]\s*$/u.test(answered ?? "")) return undefined;
+	const asked = words.find((w) => !agreement.test(w));
+	if (asked !== undefined && (watch.test(asked) || !/検索|探し|調べ/u.test(asked))) return undefined;
+	return "the user only agreed and chose nothing to play; leave it until they name a number or a title";
 }
 
 /** "止めて" is the pause button; ending playback takes other words (終了して, 消して, 閉じて, やめて). */
