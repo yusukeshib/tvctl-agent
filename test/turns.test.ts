@@ -1,6 +1,7 @@
 process.env.TZ = "America/New_York";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { Activity } from "../src/activity.ts";
 import { rateLimitWait, Realtime } from "../src/realtime.ts";
 import { cut } from "../src/text.ts";
 import { completed, createTools, isWatching, playerState, runTool, type Tool, shownUrl } from "../src/tools.ts";
@@ -559,4 +560,24 @@ test("agreeing picks no search result, unless it answers a question or goes with
 	assert.equal(notPicking(["はい。", "3番。"], undefined), undefined);
 	for (const w of ["一番。", "それ。", "そう、2番。", "再生して。"]) assert.equal(notPicking([w, "ビバンって検索して。"], shown), undefined, w);
 	assert.equal(notPicking([], undefined), undefined);
+});
+
+test("the TV shows a turn from its first sound to the end of its tools", async () => {
+	const search: Tool = { name: "search_media", description: "", parameters: {}, run: async () => "1. [episode] a", completes: () => true };
+	const s = session(() => "x", [search]);
+	const shown: string[] = [];
+	(s.rt as unknown as { options: { activity: Activity } }).options.activity = new Activity(async (lines) => void shown.push(lines.map((l) => `${l.state} ${l.text}`).join(" | ")));
+	s.handle({ type: "input_audio_buffer.speech_started", item_id: "u1" });
+	assert.deepEqual(shown, ["busy 聞いています…"]);
+	await tick();
+	s.handle(turn("u1", "TVerでビバンって検索して"));
+	await tick();
+	s.handle({ type: "response.done", response: { id: "r1", status: "completed", output: [{ type: "function_call", name: "search_media", call_id: "c1", arguments: '{"service":"tver","query":"B番"}' }] } });
+	await tick(8);
+	assert.equal(shown.at(-1), "done TVerでビバンって検索して | done TVerで「B番」を検索 → 1件");
+	s.handle({ type: "input_audio_buffer.speech_started", item_id: "u2" });
+	s.handle(turn("u2", "Başlı."));
+	await tick(8);
+	assert.match(shown.at(-1) ?? "", /faint Başlı.（無視: 雑音らしい）$/);
+	s.rt.close();
 });

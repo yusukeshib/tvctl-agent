@@ -5,6 +5,7 @@
 // minutes of the conversation, and answers the turn that got no answer.
 // Every response is given (and billed for) the whole conversation, so it is kept short and none is asked
 // for without need.
+import type { Activity } from "./activity.ts";
 import { Diagnostics } from "./diagnostics.ts";
 import { openaiKey } from "./openai.ts";
 import { clip, wireJson } from "./text.ts";
@@ -47,6 +48,8 @@ export type RealtimeOptions = {
 	recent?: () => string;
 	/** A request is dealt with: a moment for background work. */
 	onAnswered?: () => void;
+	/** Shows what is heard and done. */
+	activity?: Activity;
 	/** The user said something meant for the agent. */
 	onHeard?: (text: string) => void;
 };
@@ -178,6 +181,7 @@ export class Realtime {
 				this.ws = undefined;
 				this.playing = undefined;
 				this.speaker?.stop();
+				this.options.activity?.disconnected();
 				this.diag.closed(e.code, e.reason, !this.closing);
 				if (this.closing) return;
 				this.reconnect(Math.min(1000 * 2 ** this.misconfigured, 30_000));
@@ -265,6 +269,7 @@ export class Realtime {
 		this.unansweredSince = Date.now();
 		this.refusedAnnouncement = false;
 		this.options.onHeard?.(text);
+		this.options.activity?.heard(text.trim());
 	}
 
 	/** Answers the latest turn now, or as soon as the current response or tool run finishes. */
@@ -384,6 +389,7 @@ export class Realtime {
 			}
 			case "input_audio_buffer.speech_started":
 				this.lastActivity = Date.now();
+				this.options.activity?.listening();
 				// The user talks over the answer: stop at once (the server cancels the response).
 				if (this.playing) this.speaker?.stop();
 				break;
@@ -392,6 +398,9 @@ export class Realtime {
 				break;
 			case "conversation.item.input_audio_transcription.completed":
 				void this.heard(String(event.item_id), String(event.transcript ?? ""));
+				break;
+			case "conversation.item.input_audio_transcription.failed":
+				this.options.activity?.ignored("", "", false);
 				break;
 			case "response.output_audio.delta": {
 				const itemId = String(event.item_id);
@@ -438,11 +447,13 @@ export class Realtime {
 	/** Answers a turn that is meant for the agent; the others leave the conversation, so they cannot steer later answers. */
 	private async heard(itemId: string, text: string): Promise<void> {
 		const session = this.session;
+		const followsRequest = Date.now() - this.askedAt <= FOLLOW_UP_MS;
 		const ignore = (reason: string) => {
+			this.options.activity?.ignored(text, reason, followsRequest && reason !== "filler");
 			this.diag.note("ignored", `${itemId}: "${text.trim()}" (${reason})`, { item_id: itemId, transcript: text, reason });
 			this.send({ type: "conversation.item.delete", item_id: itemId });
 		};
-		const verdict = judgeUtterance(text, this.options.language, Date.now() - this.askedAt <= FOLLOW_UP_MS);
+		const verdict = judgeUtterance(text, this.options.language, followsRequest);
 		if (!verdict.answer) return ignore(verdict.reason);
 		if (isRequest(text, this.options.language)) this.askedAt = Date.now();
 		else if (this.options.watching && Date.now() - this.askedAt > FOLLOW_UP_MS) {
@@ -476,7 +487,9 @@ export class Realtime {
 		for (const call of calls) {
 			const tool = toolOf(call);
 			const started = performance.now();
+			const shown = refuse ? undefined : this.options.activity?.tool(String(call.name), String(call.arguments ?? ""));
 			const output = refuse ? ANNOUNCED : await runTool(this.options.tools, String(call.name), String(call.arguments ?? ""));
+			shown?.(output);
 			if (session !== this.session) return;
 			if (tool?.speaks && !this.options.text && !output.startsWith("error:")) {
 				this.speech = output;
@@ -510,7 +523,9 @@ export class Realtime {
 		this.phase = "tools";
 		const args = JSON.stringify({ text: clip(answer, 200) });
 		const started = performance.now();
+		const shown = this.options.activity?.tool(speak.name, args);
 		const output = await runTool(this.options.tools, speak.name, args);
+		shown?.(output);
 		if (session !== this.session) return;
 		this.diag.tool(speak.name, args, output, performance.now() - started);
 		if (this.options.text || output.startsWith("error:")) return this.settled(true);
@@ -521,7 +536,10 @@ export class Realtime {
 
 	/** The request is dealt with. */
 	private settled(answered: boolean): void {
-		if (answered && !this.pending) this.unansweredSince = undefined;
+		if (answered && !this.pending) {
+			this.unansweredSince = undefined;
+			this.options.activity?.settled();
+		}
 		this.options.onAnswered?.();
 		if (answered) this.onIdle?.();
 		this.idle();

@@ -95,6 +95,14 @@ A search shows its results on the TV's home, numbered from 1, and `play` takes t
 from `tvctl status`: the model cannot miscopy a URL, and "3番" means what the user sees, also after a search
 with the mouse.
 
+## On the TV
+
+A card at the top right, over the home and over what plays, shows at once what the agent hears and does (`activity.ts`,
+`tvctl activity`): that someone speaks, the words, each tool call with its arguments and its result or error, and what
+it says. So a misheard word shows before the wrong result does. An ignored turn is shown, with the reason, only within
+20 seconds of a request: else the TV's own talk would fill the screen. It needs a tvctl with `activity`; without it
+only the card is missing.
+
 ## Logs
 
 `agent.log` has one readable line per event: each turn of speech (`[turn]`), what the model heard

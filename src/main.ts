@@ -5,6 +5,7 @@
 import { execFile, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
+import { Activity } from "./activity.ts";
 import { defaultConfigPath, loadConfig } from "./config.ts";
 import { Diagnostics } from "./diagnostics.ts";
 import { buildInstructions } from "./instructions.ts";
@@ -73,7 +74,15 @@ try {
 }
 const tools = createTools(tvctl, config.webSearchModel, services, plays, journal);
 const serviceNames = services.map((s) => s.name);
+// Only a display: that it fails is noted once, and stops nothing.
+let dark = false;
+const activity = new Activity(async (lines) => {
+	const shown = await plainTvctl(["activity", JSON.stringify(lines)]);
+	if (!shown.ok && !dark) diagnostics.note("main", `not shown on the TV: ${shown.stderr.trim().split("\n")[0]}`);
+	dark = !shown.ok;
+});
 const options = {
+	activity,
 	...config.realtime,
 	instructions: () => buildInstructions({ plays: plays.list(5), searches: journal.recentSearches(3), since: journal.since(), extra: config.instructions, services: serviceNames }),
 	onHeard: (text: string) => {
