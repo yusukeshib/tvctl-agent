@@ -59,7 +59,15 @@ const plainTvctl = execTvctl(config.paths.tvctl);
 // for the same words.
 let words = "";
 const tellWords = () => plainTvctl(["heard", "--", words]);
+// Only a display: that it fails is noted once, and stops nothing.
+let dark = false;
+const activity = new Activity(async (lines) => {
+	const shown = await plainTvctl(["activity", JSON.stringify(lines)]);
+	if (!shown.ok && !dark) diagnostics.note("main", `not shown on the TV: ${shown.stderr.trim().split("\n")[0]}`);
+	dark = !shown.ok;
+});
 const tvctl: TvctlRun = async (args) => {
+	activity.command(args);
 	if (args[0] === "search" && words !== "") await tellWords();
 	return plainTvctl(args);
 };
@@ -74,13 +82,6 @@ try {
 }
 const tools = createTools(tvctl, config.webSearchModel, services, plays, journal);
 const serviceNames = services.map((s) => s.name);
-// Only a display: that it fails is noted once, and stops nothing.
-let dark = false;
-const activity = new Activity(async (lines) => {
-	const shown = await plainTvctl(["activity", JSON.stringify(lines)]);
-	if (!shown.ok && !dark) diagnostics.note("main", `not shown on the TV: ${shown.stderr.trim().split("\n")[0]}`);
-	dark = !shown.ok;
-});
 const options = {
 	activity,
 	...config.realtime,
