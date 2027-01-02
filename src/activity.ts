@@ -11,6 +11,8 @@ export class Activity {
 	private readonly send: (lines: Line[]) => Promise<unknown>;
 	private lines: Line[] = [];
 	private listeningLine: Line | undefined;
+	/** The request still worked on when someone began to speak: comes back if that was no turn for the agent. */
+	private before: Line[] = [];
 	private sending = false;
 	private changed = false;
 
@@ -18,17 +20,19 @@ export class Activity {
 		this.send = send;
 	}
 
-	/** Someone speaks; the words come later. */
+	/** Someone speaks; the words come later. What was done before is over. */
 	listening(): void {
 		if (this.listeningLine) return;
+		this.before = this.lines.some((l) => l.state === "busy") ? this.lines : [];
 		this.listeningLine = { icon: "mic", text: "聞いています…", state: "busy" };
-		this.lines.push(this.listeningLine);
+		this.lines = [this.listeningLine];
 		this.show();
 	}
 
 	/** A turn for the agent: a new card, busy until something is done for it. */
 	heard(text: string): void {
 		this.listeningLine = undefined;
+		this.before = [];
 		this.lines = [{ icon: "mic", text, state: "busy" }];
 		this.show();
 	}
@@ -37,17 +41,19 @@ export class Activity {
 	ignored(text: string, reason: string, tell: boolean): void {
 		const was = this.listeningLine !== undefined;
 		this.drop();
-		if (tell && text.trim() !== "") this.lines.push({ icon: "mic", text: `${text.trim()}（無視: ${reasons[reason] ?? reason}）`, state: "faint" });
-		else if (!was) return;
+		if (tell && text.trim() !== "") {
+			const line: Line = { icon: "mic", text: `${text.trim()}（無視: ${reasons[reason] ?? reason}）`, state: "faint" };
+			this.lines = [...(this.lines.some((l) => l.state === "busy") ? this.lines : []), line];
+		} else if (!was) return;
 		this.show();
 	}
 
 	/** A tool runs; call the result with its output. */
 	tool(name: string, argsJson: string): (output: string) => void {
-		for (const line of this.lines) if (line !== this.listeningLine && line.state === "busy") line.state = "done";
+		const lines = this.listeningLine ? this.before : this.lines;
+		for (const line of lines) if (line.state === "busy") line.state = "done";
 		const line: Line = { ...describe(name, parse(argsJson)), state: "busy" };
-		const at = this.listeningLine ? this.lines.indexOf(this.listeningLine) : this.lines.length;
-		this.lines.splice(at, 0, line);
+		lines.push(line);
 		this.show();
 		return (output) => {
 			const failed = output.startsWith("error:");
@@ -60,7 +66,7 @@ export class Activity {
 
 	/** Nothing more comes for the turn. */
 	settled(): void {
-		const busy = this.lines.filter((l) => l !== this.listeningLine && l.state === "busy");
+		const busy = [...this.before, ...this.lines].filter((l) => l !== this.listeningLine && l.state === "busy");
 		if (busy.length === 0) return;
 		for (const line of busy) line.state = "done";
 		this.show();
@@ -74,9 +80,12 @@ export class Activity {
 		this.show();
 	}
 
+	/** Takes "listening" away. */
 	private drop(): void {
-		this.lines = this.lines.filter((l) => l !== this.listeningLine);
+		if (this.listeningLine === undefined) return;
 		this.listeningLine = undefined;
+		this.lines = this.before;
+		this.before = [];
 	}
 
 	private show(): void {

@@ -67,3 +67,39 @@ test("every call has words", () => {
 	assert.equal(describe("speed", { rate: 1.5 }).text, "speed: 1.5");
 	assert.equal(describe("play", {}).text, "再生");
 });
+
+test("one request at a time: the one before is gone from the first sound on", async () => {
+	const { a, sent, texts } = card();
+	a.heard("停止。");
+	a.tool("playback", '{"action":"pause"}')("ok");
+	a.settled();
+	await tick();
+	assert.deepEqual(texts(), ["done: 停止。", "done: 一時停止"]);
+	a.listening();
+	await tick();
+	assert.deepEqual(texts(), ["busy: 聞いています…"]);
+	// It was noise: nothing comes back.
+	a.ignored("", "empty", true);
+	await tick();
+	assert.deepEqual(sent.at(-1), []);
+	// Ignored turns do not pile up either.
+	for (const w of ["あれ。", "それ。"]) {
+		a.listening();
+		a.ignored(w, "x", true);
+	}
+	await tick();
+	assert.deepEqual(texts(), ["faint: それ。（無視: x）"]);
+});
+
+test("noise while a request is worked on does not lose it", async () => {
+	const { a, texts } = card();
+	a.heard("ニュース検索して");
+	const end = a.tool("search_media", '{"service":"tver","query":"ニュース"}');
+	a.listening();
+	await tick();
+	assert.deepEqual(texts(), ["busy: 聞いています…"]);
+	end("1. a");
+	a.ignored("", "empty", true);
+	await tick();
+	assert.deepEqual(texts(), ["done: ニュース検索して", "done: TVerで「ニュース」を検索 → 1件"]);
+});
