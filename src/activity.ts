@@ -1,10 +1,8 @@
-// What the agent hears and does, on the TV (`tvctl activity`): the words it understood, each tool call and how it
-// went, and the turns it ignored. Without it a misheard word only shows in the wrong result.
+// What the agent hears and calls, on the TV (`tvctl activity`), as it happens and as it is: the words it understood
+// and the commands it runs. So one sees at once whether it misheard, called the wrong thing or did not react.
 import { clip } from "./text.ts";
 
 export type Line = { icon?: string; text: string; state?: "done" | "busy" | "failed" | "faint" };
-
-type Args = Record<string, unknown>;
 
 /** One line: the newest thing. Never waits for the TV: of what came meanwhile only the last is sent. */
 export class Activity {
@@ -13,6 +11,8 @@ export class Activity {
 	private isListening = false;
 	/** What was still worked on when someone began to speak: comes back if that was no turn for the agent. */
 	private before: Line | undefined;
+	/** What the running tool shows. */
+	private call: Line | undefined;
 	private sending = false;
 	private changed = false;
 
@@ -42,17 +42,27 @@ export class Activity {
 		else if (was) this.show(this.before);
 	}
 
-	/** A tool runs; call the result with its output. */
+	/** A tvctl command runs, shown as it is; what only reads is left out. */
+	command(args: string[]): void {
+		if (READS.has(args[0])) return;
+		const limit = args.indexOf("--limit");
+		this.call = { icon: "chevron-right", text: (limit < 0 ? args : args.toSpliced(limit, 2)).join(" "), state: "busy" };
+		this.place(this.call);
+	}
+
+	/** A tool runs: its tvctl commands show it, or its name if it has none. Call the result with its output. */
 	tool(name: string, argsJson: string): (output: string) => void {
-		const line: Line = { ...describe(name, parse(argsJson)), state: "busy" };
-		// Under "listening" it waits for what that turns out to be.
-		if (this.isListening) this.before = line;
-		else this.show(line);
+		const words: Line = { icon: "chevron-right", text: [name, ...values(argsJson)].join(" "), state: "busy" };
+		this.call = undefined;
+		if (WITHOUT_TVCTL.has(name)) this.place((this.call = words));
 		return (output) => {
-			const failed = output.startsWith("error:");
-			line.state = failed ? "failed" : "done";
-			const result = failed ? clip(output.slice(6).trim(), 80) : outcome(name, output);
-			if (result !== "") line.text = result;
+			const line = this.call ?? words;
+			if (output.startsWith("error:")) {
+				line.state = "failed";
+				line.text += `: ${clip(output.slice(6).replace(/^\s*error:/, "").trim(), 80)}`;
+				// Refused before any command ran: not shown yet.
+				if (this.call === undefined) this.place(line);
+			} else line.state = "done";
 			if (this.line === line) this.show(line);
 		};
 	}
@@ -69,6 +79,12 @@ export class Activity {
 	disconnected(): void {
 		this.isListening = false;
 		if (this.line !== undefined) this.show(undefined);
+	}
+
+	/** Under "listening" it waits for what that turns out to be. */
+	private place(line: Line): void {
+		if (this.isListening) this.before = line;
+		else this.show(line);
 	}
 
 	private show(line: Line | undefined): void {
@@ -94,72 +110,16 @@ const reasons: Record<string, string> = {
 	filler: "相づち",
 };
 
-const SERVICES: Record<string, string> = { youtube: "YouTube", tver: "TVer", netflix: "Netflix", primevideo: "Prime Video", crunchyroll: "Crunchyroll", spotify: "Spotify" };
+/** Commands that change nothing; `status` runs before every answer. */
+const READS = new Set(["status", "recent", "plugins"]);
 
-const PLAYBACK: Record<string, [string, string]> = {
-	play: ["play", "再生"],
-	pause: ["pause", "一時停止"],
-	toggle: ["play", "再生 / 一時停止"],
-	next: ["skip-forward", "次へ"],
-	prev: ["skip-back", "前へ"],
-	stop: ["square", "終了"],
-};
+/** Tools that run no tvctl command. */
+const WITHOUT_TVCTL = new Set(["web_search", "recall", "speak"]);
 
-function parse(json: string): Args {
+function values(json: string): string[] {
 	try {
-		return (JSON.parse(json || "{}") ?? {}) as Args;
+		return Object.values((JSON.parse(json || "{}") ?? {}) as Record<string, unknown>).map(String);
 	} catch {
-		return {};
+		return [json];
 	}
-}
-
-/** A tool call in words, with the arguments as the model gave them. */
-export function describe(name: string, a: Args): Line {
-	const v = (key: string) => (a[key] === undefined || a[key] === null ? "" : String(a[key]));
-	switch (name) {
-		case "search_media":
-			return { icon: "search", text: `${SERVICES[v("service")] ?? v("service")}で「${v("query")}」を検索` };
-		case "web_search":
-			return { icon: "search", text: `ウェブで「${v("query")}」を検索` };
-		case "play":
-			return { icon: "play", text: `${v("result") !== "" ? `${v("result")}番を` : ""}再生${v("start") !== "" ? `（${v("start")}から）` : ""}` };
-		case "playback": {
-			const [icon, text] = PLAYBACK[v("action")] ?? ["play", v("action")];
-			return { icon, text };
-		}
-		case "seek":
-			return { icon: v("position").startsWith("-") ? "rotate-ccw" : "rotate-cw", text: `位置を移動: ${v("position")}` };
-		case "volume":
-			return v("level") !== "" ? { icon: "volume-2", text: `音量 ${v("level")}` } : { icon: v("mute") === "mute" ? "volume-x" : "volume-2", text: v("mute") === "mute" ? "ミュート" : "ミュート解除" };
-		case "go_back":
-			return { icon: "arrow-left", text: v("what") === "search" ? "前の検索結果に戻る" : "前に見ていたものに戻る" };
-		case "recall":
-			return { icon: "search", text: `記録を調べる${v("query") !== "" ? `: ${v("query")}` : ""}` };
-		case "speak":
-			return { icon: "message", text: v("text") };
-		case "status":
-			return { icon: "play", text: "再生中のものを確認" };
-		case "home":
-			return { icon: "house", text: "ホーム" };
-		case "clear_search":
-			return { icon: "x", text: "検索結果を消す" };
-		case "subtitles":
-			return { icon: "captions", text: `字幕: ${v("value")}` };
-		case "fullscreen":
-			return { icon: "maximize", text: "全画面の切り替え" };
-		default: {
-			const args = Object.values(a).map(String).join(" ");
-			return { icon: "settings-2", text: args === "" ? name : `${name}: ${args}` };
-		}
-	}
-}
-
-/** What came of a call, where the screen does not show it at once. */
-function outcome(name: string, output: string): string {
-	if (name === "search_media") {
-		const found = output.match(/^\d+\. /gm)?.length ?? 0;
-		return found > 0 ? `${found}件` : "見つからない";
-	}
-	if (name === "play" || name === "go_back") return clip(/"([^"]+)"/.exec(output)?.[1] ?? "", 60);
-	return "";
 }

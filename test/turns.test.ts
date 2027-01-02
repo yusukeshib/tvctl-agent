@@ -563,7 +563,7 @@ test("agreeing picks no search result, unless it answers a question or goes with
 });
 
 test("the TV shows a turn from its first sound to the end of its tools", async () => {
-	const search: Tool = { name: "search_media", description: "", parameters: {}, run: async () => "1. [episode] a", completes: () => true };
+	const search: Tool = { name: "recall", description: "", parameters: {}, run: async () => "1. [episode] a", completes: () => true };
 	const s = session(() => "x", [search]);
 	const shown: string[] = [];
 	(s.rt as unknown as { options: { activity: Activity } }).options.activity = new Activity(async (lines) => void shown.push(lines.map((l) => `${l.state} ${l.text}`).join(" | ")));
@@ -572,9 +572,9 @@ test("the TV shows a turn from its first sound to the end of its tools", async (
 	await tick();
 	s.handle(turn("u1", "TVerでビバンって検索して"));
 	await tick();
-	s.handle({ type: "response.done", response: { id: "r1", status: "completed", output: [{ type: "function_call", name: "search_media", call_id: "c1", arguments: '{"service":"tver","query":"B番"}' }] } });
+	s.handle({ type: "response.done", response: { id: "r1", status: "completed", output: [{ type: "function_call", name: "recall", call_id: "c1", arguments: '{"query":"B番"}' }] } });
 	await tick(8);
-	assert.equal(shown.at(-1), "done 1件");
+	assert.equal(shown.at(-1), "done recall B番");
 	s.handle({ type: "input_audio_buffer.speech_started", item_id: "u2" });
 	s.handle(turn("u2", "Başlı."));
 	await tick(8);

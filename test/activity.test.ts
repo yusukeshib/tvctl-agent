@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Activity, describe, type Line } from "../src/activity.ts";
+import { Activity, type Line } from "../src/activity.ts";
 
 const tick = () => new Promise((r) => setImmediate(r));
 function card() {
@@ -19,11 +19,19 @@ test("always one line, the newest thing, from the first sound to the result", as
 	a.heard("TVerでビバンって検索して");
 	await now(["busy: TVerでビバンって検索して"]);
 	const end = a.tool("search_media", '{"service":"tver","query":"B番"}');
-	await now(["busy: TVerで「B番」を検索"]);
+	a.command(["search", "tver", "B番", "--limit", "30", "--kind", "episode"]);
+	a.command(["status"]); // only reads
+	await now(["busy: search tver B番 --kind episode"]);
 	end("1. [episode] a\n2. [episode] b");
-	await now(["done: 2件"]);
-	a.tool("play", '{"result":1}')("error: the user only agreed");
-	await now(["failed: the user only agreed"]);
+	await now(["done: search tver B番 --kind episode"]); // no result: the screen shows it
+	a.tool("play", '{"result":1}')("error: the user only agreed"); // refused before a command ran
+	await now(["failed: play 1: the user only agreed"]);
+	const seek = a.tool("seek", '{"position":"+30m"}');
+	a.command(["forward", "30m"]);
+	seek("error: nothing is playing");
+	await now(["failed: forward 30m: nothing is playing"]);
+	a.tool("web_search", '{"query":"VIVANT"}')("found");
+	await now(["done: web_search VIVANT"]);
 	a.listening();
 	await now(["busy: 聞いています…"]);
 	a.heard("止めて");
@@ -50,13 +58,14 @@ test("noise while something is worked on does not lose it", async () => {
 	const { a, texts } = card();
 	a.heard("ニュース検索して");
 	const end = a.tool("search_media", '{"service":"tver","query":"ニュース"}');
+	a.command(["search", "tver", "ニュース"]);
 	a.listening();
 	await tick();
 	assert.deepEqual(texts(), ["busy: 聞いています…"]);
 	end("1. a");
 	a.ignored("", "empty", true);
 	await tick();
-	assert.deepEqual(texts(), ["done: 1件"]);
+	assert.deepEqual(texts(), ["done: search tver ニュース"]);
 });
 
 test("a slow TV gets the last state only, in order, and a failing one stops nothing", async () => {
@@ -73,10 +82,4 @@ test("a slow TV gets the last state only, in order, and a failing one stops noth
 	free();
 	await tick();
 	assert.deepEqual(sent.map((l) => l[0].text), ["1", "3"]);
-});
-
-test("every call has words", () => {
-	assert.equal(describe("seek", { position: "+30m" }).text, "位置を移動: +30m");
-	assert.equal(describe("speed", { rate: 1.5 }).text, "speed: 1.5");
-	assert.equal(describe("play", {}).text, "再生");
 });
