@@ -97,11 +97,11 @@ with the mouse.
 
 ## On the TV
 
-A card at the top right, over the home and over what plays, shows at once what the agent hears and does (`activity.ts`,
+One line at the top, over the home and over what plays, shows at once the newest thing the agent hears or does (`activity.ts`,
 `tvctl activity`): that someone speaks, the words, each tool call with its arguments and its result or error, and what
 it says. So a misheard word shows before the wrong result does. An ignored turn is shown, with the reason, only within
 20 seconds of a request: else the TV's own talk would fill the screen. It needs a tvctl with `activity`; without it
-only the card is missing.
+only the line is missing.
 
 ## Logs
 

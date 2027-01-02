@@ -6,13 +6,13 @@ export type Line = { icon?: string; text: string; state?: "done" | "busy" | "fai
 
 type Args = Record<string, unknown>;
 
-/** Runs in the order of events, but never waits for the TV: what piled up meanwhile is sent as one. */
+/** One line: the newest thing. Never waits for the TV: of what came meanwhile only the last is sent. */
 export class Activity {
 	private readonly send: (lines: Line[]) => Promise<unknown>;
-	private lines: Line[] = [];
-	private listeningLine: Line | undefined;
-	/** The request still worked on when someone began to speak: comes back if that was no turn for the agent. */
-	private before: Line[] = [];
+	private line: Line | undefined;
+	private isListening = false;
+	/** What was still worked on when someone began to speak: comes back if that was no turn for the agent. */
+	private before: Line | undefined;
 	private sending = false;
 	private changed = false;
 
@@ -20,75 +20,59 @@ export class Activity {
 		this.send = send;
 	}
 
-	/** Someone speaks; the words come later. What was done before is over. */
+	/** Someone speaks; the words come later. */
 	listening(): void {
-		if (this.listeningLine) return;
-		this.before = this.lines.some((l) => l.state === "busy") ? this.lines : [];
-		this.listeningLine = { icon: "mic", text: "聞いています…", state: "busy" };
-		this.lines = [this.listeningLine];
-		this.show();
+		if (this.isListening) return;
+		this.before = this.line?.state === "busy" ? this.line : undefined;
+		this.isListening = true;
+		this.show({ icon: "mic", text: "聞いています…", state: "busy" });
 	}
 
-	/** A turn for the agent: a new card, busy until something is done for it. */
+	/** A turn for the agent, busy until something is done for it. */
 	heard(text: string): void {
-		this.listeningLine = undefined;
-		this.before = [];
-		this.lines = [{ icon: "mic", text, state: "busy" }];
-		this.show();
+		this.isListening = false;
+		this.show({ icon: "mic", text, state: "busy" });
 	}
 
 	/** A turn that gets no answer; `tell` when the user may have meant it for the agent. */
 	ignored(text: string, reason: string, tell: boolean): void {
-		const was = this.listeningLine !== undefined;
-		this.drop();
-		if (tell && text.trim() !== "") {
-			const line: Line = { icon: "mic", text: `${text.trim()}（無視: ${reasons[reason] ?? reason}）`, state: "faint" };
-			this.lines = [...(this.lines.some((l) => l.state === "busy") ? this.lines : []), line];
-		} else if (!was) return;
-		this.show();
+		const was = this.isListening;
+		this.isListening = false;
+		if (tell && text.trim() !== "") this.show({ icon: "mic", text: `${text.trim()}（無視: ${reasons[reason] ?? reason}）`, state: "faint" });
+		else if (was) this.show(this.before);
 	}
 
 	/** A tool runs; call the result with its output. */
 	tool(name: string, argsJson: string): (output: string) => void {
-		const lines = this.listeningLine ? this.before : this.lines;
-		for (const line of lines) if (line.state === "busy") line.state = "done";
 		const line: Line = { ...describe(name, parse(argsJson)), state: "busy" };
-		lines.push(line);
-		this.show();
+		// Under "listening" it waits for what that turns out to be.
+		if (this.isListening) this.before = line;
+		else this.show(line);
 		return (output) => {
 			const failed = output.startsWith("error:");
 			line.state = failed ? "failed" : "done";
 			const result = failed ? clip(output.slice(6).trim(), 80) : outcome(name, output);
 			if (result !== "") line.text += ` → ${result}`;
-			this.show();
+			if (this.line === line) this.show(line);
 		};
 	}
 
 	/** Nothing more comes for the turn. */
 	settled(): void {
-		const busy = [...this.before, ...this.lines].filter((l) => l !== this.listeningLine && l.state === "busy");
-		if (busy.length === 0) return;
-		for (const line of busy) line.state = "done";
-		this.show();
+		const line = this.isListening ? this.before : this.line;
+		if (line?.state !== "busy") return;
+		line.state = "done";
+		if (this.line === line) this.show(line);
 	}
 
 	/** The session ended: nobody listens. */
 	disconnected(): void {
-		if (this.lines.length === 0) return;
-		this.drop();
-		this.settled();
-		this.show();
+		this.isListening = false;
+		if (this.line !== undefined) this.show(undefined);
 	}
 
-	/** Takes "listening" away. */
-	private drop(): void {
-		if (this.listeningLine === undefined) return;
-		this.listeningLine = undefined;
-		this.lines = this.before;
-		this.before = [];
-	}
-
-	private show(): void {
+	private show(line: Line | undefined): void {
+		this.line = line;
 		this.changed = true;
 		if (!this.sending) void this.flush();
 	}
@@ -97,9 +81,7 @@ export class Activity {
 		this.sending = true;
 		while (this.changed) {
 			this.changed = false;
-			// The newest lines, with the words they belong to.
-			const lines = this.lines.length > 6 ? [this.lines[0], ...this.lines.slice(-5)] : this.lines;
-			await this.send(lines.map((l) => ({ ...l }))).catch(() => {});
+			await this.send(this.line ? [{ ...this.line }] : []).catch(() => {});
 		}
 		this.sending = false;
 	}
