@@ -21,9 +21,9 @@ test("always one line, the newest thing, from the first sound to the result", as
 	const end = a.tool("search_media", '{"service":"tver","query":"B番"}');
 	await now(["busy: TVerで「B番」を検索"]);
 	end("1. [episode] a\n2. [episode] b");
-	await now(["done: TVerで「B番」を検索 → 2件"]);
+	await now(["done: 2件"]);
 	a.tool("play", '{"result":1}')("error: the user only agreed");
-	await now(["failed: 1番を再生 → the user only agreed"]);
+	await now(["failed: the user only agreed"]);
 	a.listening();
 	await now(["busy: 聞いています…"]);
 	a.heard("止めて");
@@ -56,7 +56,7 @@ test("noise while something is worked on does not lose it", async () => {
 	end("1. a");
 	a.ignored("", "empty", true);
 	await tick();
-	assert.deepEqual(texts(), ["done: TVerで「ニュース」を検索 → 1件"]);
+	assert.deepEqual(texts(), ["done: 1件"]);
 });
 
 test("a slow TV gets the last state only, in order, and a failing one stops nothing", async () => {

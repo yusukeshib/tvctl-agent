@@ -52,7 +52,7 @@ export class Activity {
 			const failed = output.startsWith("error:");
 			line.state = failed ? "failed" : "done";
 			const result = failed ? clip(output.slice(6).trim(), 80) : outcome(name, output);
-			if (result !== "") line.text += ` → ${result}`;
+			if (result !== "") line.text = result;
 			if (this.line === line) this.show(line);
 		};
 	}
